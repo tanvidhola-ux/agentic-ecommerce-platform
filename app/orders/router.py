@@ -130,3 +130,96 @@ async def add_item_to_cart(
     cart = result.scalars().first()
     
     return CartOut.from_orm_custom(cart)
+
+# app/orders/router.py (Append to the bottom of the file)
+
+@router.put("/cart/items/{item_id}", response_model=CartOut)
+async def update_cart_item_quantity(
+    item_id: int,
+    new_quantity: int,  # Pass as a query parameter: ?new_quantity=2
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Updates the quantity of a specific item inside the user's cart.
+    If the new quantity is set to 0, it automatically deletes the item.
+    """
+    # 1. Fetch the cart item and pre-load its parent cart to check ownership
+    query = select(CartItem).where(CartItem.id == item_id).options(
+        selectinload(CartItem.cart),
+        selectinload(CartItem.product)
+    )
+    result = await db.execute(query)
+    cart_item = result.scalars().first()
+    
+    if not cart_item:
+        raise HTTPException(status_code=404, detail="Cart item not found.")
+        
+    # 2. Security Check: Verify that the user owns this cart item!
+    if cart_item.cart.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to modify this item."
+        )
+        
+    # 3. If quantity is 0 or less, delete the item entirely
+    if new_quantity <= 0:
+        await db.delete(cart_item)
+    else:
+        # 4. Enforce stock limit validation on the update!
+        if new_quantity > cart_item.product.stock:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Only {cart_item.product.stock} items available in stock."
+            )
+        cart_item.quantity = new_quantity
+        
+    await db.commit()
+    
+    # 5. Return the updated cart
+    cart_query = select(Cart).where(Cart.user_id == user.id).options(
+        selectinload(Cart.items).selectinload(CartItem.product)
+    )
+    cart_result = await db.execute(cart_query)
+    cart = cart_result.scalars().first()
+    return CartOut.from_orm_custom(cart)
+
+
+@router.delete("/cart/items/{item_id}", response_model=CartOut)
+async def remove_item_from_cart(
+    item_id: int,
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Deletes an item entirely from the user's shopping cart.
+    """
+    # 1. Fetch the cart item and check ownership
+    query = select(CartItem).where(CartItem.id == item_id).options(
+        selectinload(CartItem.cart)
+    )
+    result = await db.execute(query)
+    cart_item = result.scalars().first()
+    
+    if not cart_item:
+        raise HTTPException(status_code=404, detail="Cart item not found.")
+        
+    # 2. Security Check: Verify ownership!
+    if cart_item.cart.user_id != user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You do not have permission to delete this item."
+        )
+        
+    # 3. Delete from database
+    await db.delete(cart_item)
+    await db.commit()
+    
+    # 4. Return the updated cart
+    cart_query = select(Cart).where(Cart.user_id == user.id).options(
+        selectinload(Cart.items).selectinload(CartItem.product)
+    )
+    cart_result = await db.execute(cart_query)
+    cart = cart_result.scalars().first()
+    return CartOut.from_orm_custom(cart)
+
