@@ -1,14 +1,24 @@
+# app/core/config.py
 import os
+from pathlib import Path
 from pydantic_settings import BaseSettings
+
+# 1. Dynamically locate your project's root folder at runtime
+# __file__ is the path to config.py. 
+# .parent goes to core/, .parent.parent goes to app/, .parent.parent.parent goes to ecommerce-platform/
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+# Define the absolute path of your local SQLite database file
+DATABASE_FILE_PATH = BASE_DIR / "local_store.db"
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Agentic E-commerce Platform"
     API_V1_STR: str = "/api/v1"
     
-    # PostgreSQL connection settings (asyncpg driver)
+    # 2. Programmatically generate the absolute SQLite URL using .as_posix() (for Windows slash safety)
     DATABASE_URL: str = os.getenv(
         "DATABASE_URL", 
-        "postgresql+asyncpg://postgres:postgres_secure_pass@localhost:5432/ecommerce_db"
+        f"sqlite+aiosqlite:///{DATABASE_FILE_PATH.as_posix()}"
     )
     
     SECRET_KEY: str = os.getenv("SECRET_KEY", "super_secret_jwt_signing_key_change_in_production")
