@@ -1,4 +1,8 @@
 # app/auth/router.py
+from typing import List
+
+from ast import List
+
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,8 +11,8 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 
 from app.core.database import get_db_session
-from app.auth.models import User, UserRefreshToken
-from app.auth.schemas import UserCreate, UserOut
+from app.auth.models import User, UserAddress, UserRefreshToken
+from app.auth.schemas import AddressCreate, AddressOut, UserCreate, UserOut
 from app.auth.security import hash_password, verify_password, create_access_token , oauth2_scheme, verify_access_token
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -203,3 +207,49 @@ async def get_current_user(
         )
 
     return user
+
+@router.post("/addresses", response_model=AddressOut, status_code=status.HTTP_201_CREATED)
+async def add_shipping_address(
+    address_data: AddressCreate,
+    user: User = Depends(get_current_user),  # Reads token from padlock!
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Adds a new shipping address to the authenticated user's address book.
+    If is_default is True, it automatically un-marks all other addresses as default.
+    """
+    # 1. If this address is set as default, set all existing addresses to False
+    if address_data.is_default:
+        existing_addresses_query = select(UserAddress).where(UserAddress.user_id == user.id)
+        existing_res = await db.execute(existing_addresses_query)
+        for addr in existing_res.scalars().all():
+            addr.is_default = False
+
+    # 2. Instantiate and save the new address
+    new_address = UserAddress(
+        full_name=address_data.full_name,
+        phone_number=address_data.phone_number,
+        street_address=address_data.street_address,
+        city=address_data.city,
+        state=address_data.state,
+        postal_code=address_data.postal_code,
+        country=address_data.country,
+        is_default=address_data.is_default,
+        user_id=user.id
+    )
+    db.add(new_address)
+    await db.commit()
+    await db.refresh(new_address)
+    return new_address
+
+@router.get("/addresses", response_model=list[AddressOut])
+async def list_shipping_addresses(
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Lists all saved delivery addresses for the authenticated user.
+    """
+    query = select(UserAddress).where(UserAddress.user_id == user.id)
+    result = await db.execute(query)
+    return result.scalars().all()
