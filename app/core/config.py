@@ -20,6 +20,13 @@ class Settings(BaseSettings):
         "DATABASE_URL", 
         f"sqlite+aiosqlite:///{DATABASE_FILE_PATH.as_posix()}"
     )
+
+    GITHUB_CLIENT_ID: str = os.getenv("GITHUB_CLIENT_ID", "")
+    GITHUB_CLIENT_SECRET: str = os.getenv("GITHUB_CLIENT_SECRET", "")
+    GITHUB_CALLBACK_URL: str = os.getenv(
+        "GITHUB_CALLBACK_URL",
+        "http://127.0.0.1:8000/api/v1/auth/callback/github"
+    )
     
     SECRET_KEY: str = os.getenv("SECRET_KEY", "super_secret_jwt_signing_key_change_in_production")
     ALGORITHM: str = "HS256"

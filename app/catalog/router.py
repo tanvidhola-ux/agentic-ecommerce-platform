@@ -102,20 +102,51 @@ async def create_product(
     await db.refresh(new_product)
     return new_product
 
-@router.get("/products", response_model=List[ProductOut])
+@router.get("/products", response_model=list[ProductOut])
 async def list_products(
     category_slug: Optional[str] = None,
+    search: Optional[str] = None,  # 🌟 NEW: Keyword search query
+    sort: Optional[str] = None,    # 🌟 NEW: Sort option ('price_asc' or 'price_desc')
+    page: int = 1,                 # 🌟 NEW: Current page (default 1)
+    limit: int = 10,               # 🌟 NEW: Items per page (default 10)
     db: AsyncSession = Depends(get_db_session)
 ):
     """
-    Lists all products, optionally filtered by category slug.
-    Uses an optimized SQL JOIN for high-performance query scaling.
+    Lists all products with advanced filtering, sorting, and pagination.
+    - Category Filter: ?category_slug=laptops
+    - Keyword Search: ?search=macbook
+    - Price Sort: ?sort=price_asc or ?sort=price_desc
+    - Pagination: ?page=1&limit=10
     """
+    # 1. Base Query
+    query = select(Product)
+
+    # 2. Apply Category Slug Filter (using JOIN)
     if category_slug:
-        # High performance Relational Inner Join
-        query = select(Product).join(Category).where(Category.slug == category_slug)
+        query = query.join(Category).where(Category.slug == category_slug)
+
+    # 3. Apply Case-Insensitive Keyword Search (Name or Description)
+    if search:
+        query = query.where(
+            (Product.name.ilike(f"%{search}%")) |
+            (Product.description.ilike(f"%{search}%"))
+        )
+
+    # 4. Apply Price Sorting
+    if sort == "price_asc":
+        query = query.order_by(Product.price.asc())
+    elif sort == "price_desc":
+        query = query.order_by(Product.price.desc())
     else:
-        query = select(Product)
-        
+        # Default sort by newest created
+        query = query.order_by(Product.created_at.desc())
+
+    # 5. Apply Pagination (Limit & Offset Math)
+    # Page 1 -> Offset = (1 - 1) * 10 = 0 (Skip 0 items)
+    # Page 2 -> Offset = (2 - 1) * 10 = 10 (Skip first 10 items)
+    offset_value = (page - 1) * limit
+    query = query.offset(offset_value).limit(limit)
+
+    # 6. Execute Query
     result = await db.execute(query)
     return result.scalars().all()

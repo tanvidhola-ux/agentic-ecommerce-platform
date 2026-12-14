@@ -1,4 +1,5 @@
 # app/orders/router.py
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -6,10 +7,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db_session
 from app.auth.security import oauth2_scheme, verify_access_token
-from app.auth.models import User
+from app.auth.models import User, UserAddress
 from app.catalog.models import Product
-from app.orders.models import Cart, CartItem
-from app.orders.schemas import CartItemCreate, CartOut, CartItemOut
+from app.orders.models import Cart, CartItem, Order, OrderItem
+from app.orders.schemas import CartItemCreate, CartOut, CartItemOut, OrderCreate, OrderOut
 
 router = APIRouter(prefix="/orders", tags=["Shopping Cart & Orders"])
 
@@ -223,3 +224,147 @@ async def remove_item_from_cart(
     cart = cart_result.scalars().first()
     return CartOut.from_orm_custom(cart)
 
+@router.post("/checkout", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
+async def checkout_cart(
+    order_data: OrderCreate,
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Handles end-to-end checkout:
+    1. Verifies cart is not empty.
+    2. Validates the shipping address.
+    3. Reserves stock and decrements inventory.
+    4. Snapshots prices and saves the Order & OrderItems.
+    5. Clears the shopping cart in a single transaction.
+    """
+    # 1. Fetch user's cart and pre-load items & products
+    cart_query = select(Cart).where(Cart.user_id == user.id).options(
+        selectinload(Cart.items).selectinload(CartItem.product)
+    )
+    cart_res = await db.execute(cart_query)
+    cart = cart_res.scalars().first()
+
+    if not cart or len(cart.items) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Your shopping cart is empty."
+        )
+
+    # 2. Validate and fetch the shipping address
+    addr_query = select(UserAddress).where(UserAddress.id == order_data.address_id, UserAddress.user_id == user.id)
+    addr_res = await db.execute(addr_query)
+    address = addr_res.scalars().first()
+
+    if not address:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Selected shipping address not found in your address book."
+        )
+
+    formatted_address = (
+        f"{address.full_name}, {address.street_address}, "
+        f"{address.city}, {address.state} - {address.postal_code}, {address.country}"
+    )
+
+    # 3. Transactional Validation: Check and decrement stock for ALL products
+    order_subtotal = 0.0
+    order_items_to_create = []
+
+    for cart_item in cart.items:
+        product = cart_item.product
+
+        # Check stock limits
+        if cart_item.quantity > product.stock:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Product '{product.name}' went out of stock! Only {product.stock} units available."
+            )
+
+        # Decrement Stock atomically
+        product.stock = product.stock - cart_item.quantity
+
+        # Calculate subtotal contribution
+        order_subtotal += product.price * cart_item.quantity
+
+        # Prepare OrderItem database record (Snapshotting price!)
+        order_item = OrderItem(
+            product_id=product.id,
+            quantity=cart_item.quantity,
+            price_at_purchase=product.price
+        )
+        order_items_to_create.append(order_item)
+
+    # 4. Generate a unique public Order Tracking ID
+    unique_order_id = f"ORD-2026-{str(uuid.uuid4())[:8].upper()}"
+
+    # 5. Create the Master Order
+    # If mock payment is selected, randomize status
+    payment_status = "Paid" if order_data.payment_method == "Mock Online" else "Pending"
+
+    new_order = Order(
+        order_id=unique_order_id,
+        user_id=user.id,
+        shipping_address=formatted_address,
+        payment_method=order_data.payment_method,
+        payment_status=payment_status,
+        order_status="Processing",
+        total_price=round(order_subtotal, 2),
+        items=order_items_to_create
+    )
+    db.add(new_order)
+
+    # 6. Clear the shopping cart items!
+    for cart_item in cart.items:
+        await db.delete(cart_item)
+
+    # 7. Commit everything in a single, safe transaction!
+    await db.commit()
+    await db.refresh(new_order)
+
+    # Re-query order to populate nested fields for response validation
+    final_query = select(Order).where(Order.id == new_order.id).options(
+        selectinload(Order.items).selectinload(OrderItem.product)
+    )
+    final_res = await db.execute(final_query)
+    return final_res.scalars().first()
+
+@router.get("/history", response_model=list[OrderOut])
+async def get_order_history(
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Retrieves the authenticated user's complete past order history,
+    sorted by newest first.
+    """
+    query = select(Order).where(Order.user_id == user.id).options(
+        selectinload(Order.items).selectinload(OrderItem.product)
+    ).order_by(Order.created_at.desc())
+
+    result = await db.execute(query)
+    return result.scalars().all()
+
+@router.get("/history/{order_tracking_id}", response_model=OrderOut)
+async def get_order_by_tracking_id(
+    order_tracking_id: str,
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Retrieves details for a specific order using its public tracking ID (e.g., ORD-2026-X8F2B).
+    Guarantees that users cannot spy on other users' orders.
+    """
+    query = select(Order).where(
+        Order.order_id == order_tracking_id,
+        Order.user_id == user.id
+    ).options(
+        selectinload(Order.items).selectinload(OrderItem.product)
+    )
+    result = await db.execute(query)
+    order = result.scalars().first()
+
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    return order

@@ -1,4 +1,6 @@
 # app/orders/schemas.py
+from datetime import datetime
+
 from pydantic import BaseModel, Field
 from typing import List, Optional
 from app.catalog.schemas import ProductOut
@@ -43,3 +45,34 @@ class CartOut(BaseModel):
             items=items_list,
             grand_total=grand_total
         )
+
+
+class OrderCreate(BaseModel):
+    """Schema validating incoming checkout requests."""
+    address_id: int
+    payment_method: str = Field("Cash on Delivery", description="e.g., 'Cash on Delivery' or 'Mock Online'")
+
+class OrderItemOut(BaseModel):
+    """Schema formatting historical order items."""
+    id: int
+    product_id: Optional[int]
+    quantity: int
+    price_at_purchase: float
+
+    class Config:
+        from_attributes = True
+
+class OrderOut(BaseModel):
+    """Schema formatting the final order response."""
+    id: int
+    order_id: str
+    shipping_address: str
+    payment_method: str
+    payment_status: str
+    order_status: str
+    total_price: float
+    created_at: datetime
+    items: list[OrderItemOut]
+
+    class Config:
+        from_attributes = True
