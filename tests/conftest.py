@@ -1,0 +1,54 @@
+# tests/conftest.py
+import pytest
+import pytest_asyncio
+from httpx import AsyncClient, ASGITransport
+from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
+from sqlalchemy.pool import StaticPool
+
+from app.main import app
+from app.core.database import Base, get_db_session
+
+# 1. Ephemeral In-Memory SQLite Database for Testing
+# ':memory:' means the database lives purely in RAM and vanishes when tests end!
+TEST_DATABASE_URL = "sqlite+aiosqlite:///:memory:"
+
+test_engine = create_async_engine(
+    TEST_DATABASE_URL,
+    connect_args={"check_same_thread": False},
+    poolclass=StaticPool,
+)
+
+TestingSessionLocal = async_sessionmaker(
+    bind=test_engine,
+    class_=AsyncSession,
+    expire_on_commit=False
+)
+
+# 2. Fixture to initialize blank database tables before each test
+@pytest_asyncio.fixture(scope="function")
+async def db_session():
+    # Build tables in RAM
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+        
+    async with TestingSessionLocal() as session:
+        yield session
+        
+    # Drop tables after test completes
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
+
+# 3. Fixture to create an asynchronous HTTP test client with Dependency Overrides
+@pytest_asyncio.fixture(scope="function")
+async def client(db_session):
+    # Override get_db_session to point to our test database!
+    async def override_get_db_session():
+        yield db_session
+        
+    app.dependency_overrides[get_db_session] = override_get_db_session
+    
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac
+        
+    app.dependency_overrides.clear()
