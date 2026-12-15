@@ -368,3 +368,71 @@ async def get_order_by_tracking_id(
         raise HTTPException(status_code=404, detail="Order not found.")
 
     return order
+
+@router.post("/history/{order_tracking_id}/cancel", response_model=OrderOut)
+async def cancel_order(
+    order_tracking_id: str,
+    user: User = Depends(get_current_user_from_db),
+    db: AsyncSession = Depends(get_db_session)
+):
+    """
+    Cancels an order and automatically restocks inventory in our catalog.
+    Only allows cancellation if the order is still in 'Processing' or 'Pending' state.
+    """
+    # 1. Fetch order and pre-load items & products
+    query = select(Order).where(
+        Order.order_id == order_tracking_id,
+        Order.user_id == user.id
+    ).options(
+        selectinload(Order.items).selectinload(OrderItem.product)
+    )
+    result = await db.execute(query)
+    order = result.scalars().first()
+
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found.")
+
+    # 2. State Machine Rule: Disallow cancellation if already shipped or delivered
+    if order.order_status in ["Shipped", "Delivered"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot cancel order. It has already been marked as '{order.order_status}'."
+        )
+
+    if order.order_status == "Cancelled":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Order is already cancelled."
+        )
+
+    ## 3. Restock inventory for each purchased product!
+    for order_item in order.items:
+        product = order_item.product
+        if product:
+            product.stock += order_item.quantity
+            if not product.is_available and product.stock > 0:
+                product.is_available = True
+
+    # 4. 🌟 NEW: THE REFUND ENGINE
+    # If the user paid online, we must reverse the payment through our gateway!
+    if order.payment_status == "Paid":
+        # In a real production system, you would make an async network call here:
+        # response = await httpx.post("https://api.stripe.com/v1/refunds", ...)
+        # For our mock environment, we simulate a successful gateway refund:
+        mock_refund_id = f"REF-{str(uuid.uuid4())[:8].upper()}"
+        print(f"💰 [Payment Gateway] Successfully refunded ${order.total_price} for Order {order.order_id}. Refund ID: {mock_refund_id}")
+
+        # Update our database ledger state
+        order.payment_status = "Refunded"
+    else:
+        # For Cash on Delivery or unpaid orders, we simply mark the payment as Cancelled
+        order.payment_status = "Cancelled"
+
+    # 5. Update overall order status
+    order.order_status = "Cancelled"
+
+    # 6. Commit everything in a single, safe transaction!
+    await db.commit()
+    await db.refresh(order)
+
+    return order
