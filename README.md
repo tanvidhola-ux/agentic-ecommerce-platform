@@ -34,9 +34,8 @@ Every business domain (`auth`, `catalog`, `discounts`, `orders`) is strictly dec
 | :--- | :--- | :--- |
 | **Clean Architecture & Repository** | `auth/`, `catalog/`, `discounts/`, `orders/` | Decouples SQLAlchemy (`models.py`) from business rules (`service.py`) via `AbstractRepository` + pure `@dataclass` Domain Entities (`entities.py`). |
 | **Composition Root (DI)** | `app/core/dependencies.py` | Single place wiring concrete SQLAlchemy repositories into services so **zero routers** know which database is used. |
-| **Singleton** | `app/core/config.py`, `app/core/events.py` | Guarantees one global `settings` object and one shared `event_bus` in RAM. |
 | **Strategy + Registry + Factory** | `app/discounts/` (`strategies.py`, `factory.py`) | Supports Percentage Coupons, Flat Vouchers, and Bank Offers (with expiry, `max_uses`, `min_order_amount`, and auto-picking the best offer) with **zero `if/else`** via `@register`. |
-| **Strategy + Adapter + Factory** | `app/payments/` (`strategies.py`, `factory.py`) | Adapts Stripe (cents), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
+| **Strategy + Adapter + Factory + Registry** | `app/payments/` (`strategies.py`, `factory.py`) | Adapts Stripe (cents), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
 | **State + Factory** | `app/orders/states.py` | Encapsulates order lifecycle rules (`Processing`, `Pending`, `Shipped`, `Delivered`, `Cancelled`) so cancellation rules require zero nested `if/else`. |
 | **Prototype + Builder** | `app/notifications/invoice.py` | Clones a master `InvoicePrototype` in RAM (`copy.deepcopy`) and injects customer/order fields via a fluent `InvoiceBuilder`. |
 | **Decorator** | `app/notifications/decorators.py` | Dynamically stacks `EmailNotifierDecorator`, `SMSNotifierDecorator`, and `WhatsAppNotifierDecorator` over `BaseNotifier` in any combination without class explosion. |

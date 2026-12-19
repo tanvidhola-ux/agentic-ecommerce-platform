@@ -21,11 +21,13 @@ async def register_user(
 
 @router.post("/login")
 async def login_for_access_token(
+    request: Request,
     response: Response,
     form_data: OAuth2PasswordRequestForm = Depends(),
     service: AuthService = Depends(get_auth_service),
 ):
-    access_token, refresh_token = await service.login(form_data.username, form_data.password)
+    device_info=request.headers.get("user-agent", "Unknown Device")
+    access_token, refresh_token = await service.login(form_data.username, form_data.password, device_info)
     response.set_cookie(
         key="refresh_token",
         value=refresh_token,
@@ -74,6 +76,17 @@ async def logout_current_device(
     response: Response,
     service: AuthService = Depends(get_auth_service),
 ):
-    await service.logout(request.cookies.get("refresh_token"))
-    response.delete_cookie(key="refresh_token", path="/api/v1/auth")
-    return {"message": "Logged out of current device successfully."}
+    device = await service.logout(request.cookies.get("refresh_token"))
+    response.delete_cookie(key="refresh_token", path="/api/v1/auth/refresh")
+    return {
+        "message": "Logged out of current device successfully.",
+        "device": device or "Unknown Device",
+    }
+
+@router.post("/logout/all")
+async def logout_all_devices(
+    user: UserEntity = Depends(get_current_user),
+    service: AuthService = Depends(get_auth_service),
+):
+    await service.logout_all_devices(user.id)
+    return {"message": "Logged out of all devices successfully."}

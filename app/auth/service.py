@@ -1,7 +1,7 @@
 # app/auth/service.py
 import hashlib
 from datetime import datetime, timedelta, timezone
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from fastapi import HTTPException, status
 
 from app.auth.repository import AbstractAuthRepository
@@ -29,8 +29,7 @@ class AuthService:
             raise HTTPException(status_code=400, detail="Email is already registered.")
         return await self.repo.create_user(data.email, hash_password(data.password))
 
-    async def login(self, email: str, password: str) -> Tuple[str, str]:
-        """Returns (access_token, refresh_token)."""
+    async def login(self, email: str, password: str, device_info: str = "Unknown Device") -> Tuple[str, str]:
         user = await self.repo.get_user_by_email(email)
         if not user or not verify_password(password, user.hashed_password):
             raise HTTPException(
@@ -46,9 +45,12 @@ class AuthService:
             data={"sub": user.email, "type": "refresh"}, expires_delta=refresh_expires
         )
         await self.repo.save_refresh_token(
-            user.id, _hash_token(refresh_token), datetime.now(timezone.utc) + refresh_expires
+            user.id, _hash_token(refresh_token),
+            datetime.now(timezone.utc) + refresh_expires,
+            device_info=device_info,
         )
         return access_token, refresh_token
+
 
     async def refresh_access_token(self, refresh_token: str) -> str:
         if not refresh_token:
@@ -85,6 +87,8 @@ class AuthService:
     async def list_addresses(self, user_id: int) -> List[AddressEntity]:
         return await self.repo.list_addresses(user_id)
 
-    async def logout(self, refresh_token: str | None) -> None:
-        if refresh_token:
-            await self.repo.revoke_refresh_token(_hash_token(refresh_token))
+    async def logout(self, refresh_token: Optional[str]) -> Optional[str]:
+        if not refresh_token:
+            return None
+        return await self.repo.revoke_refresh_token(_hash_token(refresh_token))
+

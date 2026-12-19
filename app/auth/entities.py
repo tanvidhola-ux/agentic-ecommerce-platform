@@ -34,6 +34,7 @@ class RefreshTokenEntity:
     user_id: int
     token_hash: str
     expires_at: datetime
+    device_info: str = "Unknown Device"
     is_revoked: bool = False
     id: Optional[int] = None
     created_at: Optional[datetime] = None
