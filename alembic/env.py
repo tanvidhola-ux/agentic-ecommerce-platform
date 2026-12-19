@@ -13,6 +13,7 @@ from app.core.database import Base
 import app.auth.models  # Ensures the User model is registered
 import app.catalog.models   
 import app.orders.models
+import app.discounts.models
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

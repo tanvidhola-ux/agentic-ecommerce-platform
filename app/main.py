@@ -4,6 +4,10 @@ from app.core.config import settings
 from app.auth.router import router as auth_router
 from app.catalog.router import router as catalog_router
 from app.orders.router import router as orders_router
+from app.discounts.router import router as discounts_router
+from app.notifications.subscribers import register_notification_subscribers
+
+register_notification_subscribers()
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -14,6 +18,8 @@ app = FastAPI(
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(catalog_router, prefix=settings.API_V1_STR)
 app.include_router(orders_router, prefix=settings.API_V1_STR)
+app.include_router(discounts_router, prefix=settings.API_V1_STR)
+
 
 @app.get("/")
 async def root_test():
