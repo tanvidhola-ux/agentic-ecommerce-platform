@@ -1,7 +1,6 @@
 # app/discounts/strategies.py
 from abc import ABC, abstractmethod
 from app.discounts.entities import DiscountEntity
-from app.discounts.factory import DiscountStrategyFactory
 from app.discounts.factory import AbstractDiscountStrategy, DiscountStrategyFactory
 
 

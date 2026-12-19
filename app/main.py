@@ -1,6 +1,9 @@
 # app/main.py
 from fastapi import FastAPI
 from app.core.config import settings
+# Import these modules so their strategy registration decorators run at startup.
+from app.discounts import strategies as _discount_strategies
+from app.payments import strategies as _payment_strategies
 from app.auth.router import router as auth_router
 from app.catalog.router import router as catalog_router
 from app.orders.router import router as orders_router

@@ -27,8 +27,9 @@ def get_discount_service(db: AsyncSession = Depends(get_db_session)) -> Discount
 
 def get_order_service(db: AsyncSession = Depends(get_db_session)) -> OrderService:
     order_repo = SQLAlchemyOrderRepository(db)
+    catalog_repo = SQLAlchemyCatalogRepository(db)
     discount_service = DiscountService(SQLAlchemyDiscountRepository(db))
-    return OrderService(order_repo, discount_service)
+    return OrderService(order_repo, catalog_repo, discount_service)
 
 def get_auth_service(db: AsyncSession = Depends(get_db_session)) -> AuthService:
     return AuthService(SQLAlchemyAuthRepository(db))

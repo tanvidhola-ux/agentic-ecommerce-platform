@@ -2,6 +2,8 @@
 from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Float
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
+from app.auth.models import User
+from app.catalog.models import Product
 from app.core.database import Base
 import datetime
 from typing import List

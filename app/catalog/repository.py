@@ -36,6 +36,10 @@ class AbstractCatalogRepository(ABC):
         pass
 
     @abstractmethod
+    async def get_product_by_id(self, product_id: int) -> Optional[ProductEntity]:
+        pass
+
+    @abstractmethod
     async def create_product(self, product: ProductEntity) -> ProductEntity:
         pass
 

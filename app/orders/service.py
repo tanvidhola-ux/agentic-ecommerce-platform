@@ -5,6 +5,7 @@ from fastapi import HTTPException, status
 
 from app.orders.repository import AbstractOrderRepository
 from app.orders.entities import CartEntity, OrderEntity
+from app.catalog.repository import AbstractCatalogRepository
 from app.orders.states import OrderStateFactory
 from app.discounts.service import DiscountService
 from app.payments.factory import PaymentGatewayFactory
@@ -12,15 +13,21 @@ from app.core.events import event_bus
 
 
 class OrderService:
-    def __init__(self, repo: AbstractOrderRepository, discount_service: DiscountService):
+    def __init__(
+        self,
+        repo: AbstractOrderRepository,
+        catalog_repo: AbstractCatalogRepository,
+        discount_service: DiscountService,
+    ):
         self.repo = repo
+        self.catalog_repo = catalog_repo
         self.discount_service = discount_service
 
     async def get_cart(self, user_id: int) -> CartEntity:
         return await self.repo.get_or_create_cart(user_id)
 
     async def add_to_cart(self, user_id: int, product_id: int, quantity: int) -> CartEntity:
-        product = await self.repo.get_product_by_id(product_id)
+        product = await self.catalog_repo.get_product_by_id(product_id)
         if not product or not product.is_available:
             raise HTTPException(status_code=404, detail="Product not found or unavailable.")
 
