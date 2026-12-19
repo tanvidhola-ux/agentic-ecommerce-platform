@@ -74,17 +74,21 @@ ecommerce-platform/
 ## 🚀 Quick Start (Local Setup)
 
 ```powershell
-# 1. Create & activate virtual environment
+# 1. Clone the repository
+git clone https://github.com/tanvidhola-ux/agentic-ecommerce-platform.git
+cd agentic-ecommerce-platform
+
+# 2. Create & activate virtual environment
 py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# 2. Install dependencies
+# 3. Install dependencies
 pip install -r requirements.txt
 
-# 3. Run database migrations
+# 4. Run database migrations
 alembic upgrade head
 
-# 4. Launch server
+# 5. Launch server
 uvicorn app.main:app --reload
 ```
 
