@@ -122,3 +122,12 @@ class SQLAlchemyAuthRepository(AbstractAuthRepository):
         )
         m = result.scalars().first()
         return self._to_address_entity(m) if m else None
+    
+    async def revoke_refresh_token(self, token_hash: str) -> None:
+        result = await self.db.execute(
+            select(UserRefreshToken).where(UserRefreshToken.token_hash == token_hash)
+        )
+        m = result.scalars().first()
+        if m:
+            m.is_revoked = True
+            await self.db.commit()

@@ -67,3 +67,13 @@ async def list_shipping_addresses(
     service: AuthService = Depends(get_auth_service),
 ):
     return await service.list_addresses(user.id)
+
+@router.post("/logout")
+async def logout_current_device(
+    request: Request,
+    response: Response,
+    service: AuthService = Depends(get_auth_service),
+):
+    await service.logout(request.cookies.get("refresh_token"))
+    response.delete_cookie(key="refresh_token", path="/api/v1/auth")
+    return {"message": "Logged out of current device successfully."}

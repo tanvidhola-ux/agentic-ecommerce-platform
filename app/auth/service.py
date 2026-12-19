@@ -84,3 +84,7 @@ class AuthService:
 
     async def list_addresses(self, user_id: int) -> List[AddressEntity]:
         return await self.repo.list_addresses(user_id)
+
+    async def logout(self, refresh_token: str | None) -> None:
+        if refresh_token:
+            await self.repo.revoke_refresh_token(_hash_token(refresh_token))
