@@ -1,5 +1,7 @@
 # tests/test_auth.py
 import pytest
+from app.auth.models import User
+from app.auth.security import create_access_token
 
 @pytest.mark.asyncio
 async def test_register_user_success(client):
@@ -47,3 +49,41 @@ async def test_login_success(client):
     data = response.json()
     assert "access_token" in data
     assert data["token_type"] == "bearer"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "request_options"),
+    [
+        ("GET", "/api/v1/orders/cart", {}),
+        ("POST", "/api/v1/orders/cart/items", {"json": {"product_id": 1}}),
+        ("PUT", "/api/v1/orders/cart/items/1", {"params": {"new_quantity": 1}}),
+        ("DELETE", "/api/v1/orders/cart/items/1", {}),
+        ("POST", "/api/v1/orders/checkout", {"json": {"address_id": 1}}),
+        ("GET", "/api/v1/orders/history", {}),
+        ("GET", "/api/v1/orders/history/ORD-UNKNOWN", {}),
+        ("POST", "/api/v1/orders/history/ORD-UNKNOWN/cancel", {}),
+        (
+            "PATCH",
+            "/api/v1/orders/admin/ORD-UNKNOWN/status",
+            {"json": {"new_status": "Shipped"}},
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_disabled_user_is_rejected_by_all_order_routes(
+    client, db_session, method, path, request_options
+):
+    email = "disabled-orders@test.com"
+    db_session.add(User(email=email, hashed_password="", is_active=False))
+    await db_session.commit()
+    token = create_access_token({"sub": email})
+
+    response = await client.request(
+        method,
+        path,
+        headers={"Authorization": f"Bearer {token}"},
+        **request_options,
+    )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Account is disabled."

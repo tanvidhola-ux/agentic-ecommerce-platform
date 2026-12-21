@@ -3,6 +3,7 @@ from typing import Dict, Type
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Optional
 
 
 @dataclass
@@ -15,13 +16,19 @@ class PaymentResult:
 
 class AbstractPaymentGateway(ABC):
     @abstractmethod
-    async def charge(self, amount: Decimal) -> PaymentResult:
+    async def charge(
+        self, amount: Decimal, idempotency_key: Optional[str] = None
+    ) -> PaymentResult:
         pass
 
     @abstractmethod
-    async def refund(self, transaction_id: str, amount: Decimal) -> PaymentResult:
+    async def refund(
+        self,
+        transaction_id: str,
+        amount: Decimal,
+        idempotency_key: Optional[str] = None,
+    ) -> PaymentResult:
         pass
-
 
 class PaymentGatewayFactory:
     _registry: Dict[str, Type[AbstractPaymentGateway]] = {}

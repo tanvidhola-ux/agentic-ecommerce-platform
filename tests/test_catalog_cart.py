@@ -1,12 +1,19 @@
 # tests/test_catalog_cart.py
+import asyncio
+import hashlib
+import json
 import pytest
 from decimal import Decimal
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from app.auth.models import User
+from app.auth.models import User, UserAddress
 from app.catalog.models import Category, Product
 from app.catalog.repository import SQLAlchemyCatalogRepository
-from app.orders.models import Cart, CartItem, Order
+from app.core.database import Base
+from app.orders.models import Cart, CartItem, CheckoutIdempotencyRecord, Order, OrderItem
+from app.orders.repository import SQLAlchemyOrderRepository
+from app.payments.factory import PaymentResult, PaymentGatewayFactory
 
 
 async def _seed_order(db_session, order_status="Processing"):
@@ -23,6 +30,59 @@ async def _seed_order(db_session, order_status="Processing"):
     db_session.add(order)
     await db_session.commit()
     return order
+
+
+async def _seed_cancellable_order(db_session, order_status="Processing"):
+    user = User(id=1, email="cancel@test.com", hashed_password="test-hash")
+    category = Category(name="Cancellation", slug="cancellation")
+    product = Product(
+        name="Cancellation product",
+        slug="cancellation-product",
+        price=Decimal("10.00"),
+        stock=3,
+        category=category,
+    )
+    order = Order(
+        order_id="ORD-CANCEL-001",
+        user=user,
+        shipping_address="Test address",
+        payment_method="stripe",
+        payment_status="Paid",
+        order_status=order_status,
+        total_price=Decimal("20.00"),
+        items=[OrderItem(product=product, quantity=2, price_at_purchase=Decimal("10.00"))],
+    )
+    db_session.add_all([user, category, product, order])
+    await db_session.commit()
+    return product.id
+
+
+async def _seed_checkout_cart(db_session):
+    user = User(id=1, email="user@test.com", hashed_password="test-hash")
+    address = UserAddress(
+        user=user,
+        full_name="Test User",
+        phone_number="1234567890",
+        street_address="1 Test Street",
+        city="Test City",
+        state="Test State",
+        postal_code="12345",
+        country="India",
+    )
+    category = Category(name="Checkout", slug="checkout")
+    product = Product(
+        name="Checkout product",
+        slug="checkout-product",
+        price=Decimal("10.00"),
+        stock=5,
+        category=category,
+    )
+    cart = Cart(user=user)
+    cart.items.append(CartItem(product=product, quantity=2))
+    db_session.add_all([user, address, category, product, cart])
+    await db_session.commit()
+    return address.id, product.id
+
 
 @pytest.mark.asyncio
 async def test_create_category_and_product(admin_client):
@@ -262,42 +322,139 @@ async def test_product_mutations_return_404_for_missing_products(admin_client):
 
 
 @pytest.mark.asyncio
-async def test_checkout_preview_returns_cart_totals(user_client, db_session):
-    user = User(email="preview@test.com", hashed_password="test-hash")
-    category = Category(name="Preview", slug="preview")
-    product = Product(
-        name="Preview product",
-        slug="preview-product",
-        price=Decimal("10.25"),
-        stock=5,
-        category=category,
-    )
-    cart = Cart(user=user)
-    cart.items.append(CartItem(product=product, quantity=2))
-    db_session.add(cart)
-    await db_session.commit()
-
-    response = await user_client.post("/api/v1/orders/checkout/preview")
-
-    assert response.status_code == 200
-    assert response.json() == {
-        "subtotal": 20.5,
-        "discount_code": None,
-        "discount_amount": 0.0,
-        "final_total": 20.5,
-        "items_count": 2,
-    }
-
-
-@pytest.mark.asyncio
-async def test_checkout_preview_rejects_empty_cart(user_client, db_session):
+async def test_checkout_rejects_empty_cart(user_client, db_session):
     db_session.add(User(id=1, email="empty-cart@test.com", hashed_password="test-hash"))
     await db_session.commit()
 
-    response = await user_client.post("/api/v1/orders/checkout/preview")
+    response = await user_client.post(
+        "/api/v1/orders/checkout",
+        json={"address_id": 1},
+        headers={"Idempotency-Key": "empty-cart-key"},
+    )
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Your shopping cart is empty."
+
+
+@pytest.mark.asyncio
+async def test_checkout_requires_idempotency_key(user_client):
+    response = await user_client.post(
+        "/api/v1/orders/checkout",
+        json={"address_id": 1},
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_checkout_retry_returns_same_order_without_recharging(user_client, db_session):
+    address_id, product_id = await _seed_checkout_cart(db_session)
+    headers = {"Idempotency-Key": "checkout-replay-key"}
+    payload = {"address_id": address_id, "payment_method": "cod"}
+
+    first = await user_client.post("/api/v1/orders/checkout", json=payload, headers=headers)
+    retry = await user_client.post("/api/v1/orders/checkout", json=payload, headers=headers)
+
+    assert first.status_code == retry.status_code == 201
+    assert retry.json() == first.json()
+    orders = await db_session.execute(
+        select(Order).where(Order.user_id == 1, Order.idempotency_id == "checkout-replay-key")
+    )
+    assert len(orders.scalars().all()) == 1
+    stock = await db_session.execute(select(Product.stock).where(Product.id == product_id))
+    assert stock.scalar_one() == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.asyncio
+async def test_checkout_rejects_reusing_key_with_different_parameters(user_client, db_session):
+    address_id, _ = await _seed_checkout_cart(db_session)
+    headers = {"Idempotency-Key": "checkout-mismatch-key"}
+    first = await user_client.post(
+        "/api/v1/orders/checkout",
+        json={"address_id": address_id, "payment_method": "cod"},
+        headers=headers,
+    )
+    retry = await user_client.post(
+        "/api/v1/orders/checkout",
+        json={"address_id": address_id, "payment_method": "stripe"},
+        headers=headers,
+    )
+
+    assert first.status_code == 201
+    assert retry.status_code == 409
+    assert "different checkout parameters" in retry.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_checkout_in_progress_duplicate_does_not_repeat_side_effects(
+    user_client, db_session, monkeypatch
+):
+    from app.orders import service as order_service_module
+
+    address_id, product_id = await _seed_checkout_cart(db_session)
+    key = "checkout-in-progress-key"
+    fingerprint_payload = json.dumps(
+        {
+            "address_id": address_id,
+            "payment_method": "cod",
+            "coupon_code": None,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
+    repository = SQLAlchemyOrderRepository(db_session)
+    owns_claim, _ = await repository.claim_checkout(1, key, fingerprint)
+    monkeypatch.setattr(order_service_module, "CHECKOUT_REPLAY_POLL_INTERVAL", 0)
+
+    response = await user_client.post(
+        "/api/v1/orders/checkout",
+        json={"address_id": address_id, "payment_method": "cod"},
+        headers={"Idempotency-Key": key},
+    )
+
+    assert owns_claim is True
+    assert response.status_code == 409
+    assert response.headers["retry-after"] == "1"
+    orders = await db_session.execute(select(Order).where(Order.user_id == 1))
+    assert orders.scalars().all() == []
+    stock = await db_session.execute(select(Product.stock).where(Product.id == product_id))
+    assert stock.scalar_one() == 5
+
+
+@pytest.mark.asyncio
+async def test_checkout_claim_is_atomic_and_user_scoped(tmp_path):
+    database_path = (tmp_path / "checkout-idempotency.db").as_posix()
+    engine = create_async_engine(f"sqlite+aiosqlite:///{database_path}")
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(Base.metadata.create_all)
+        async with session_factory() as session:
+            session.add_all(
+                [
+                    User(id=1, email="claim-one@test.com", hashed_password="test-hash"),
+                    User(id=2, email="claim-two@test.com", hashed_password="test-hash"),
+                ]
+            )
+            await session.commit()
+
+        async def claim(user_id):
+            async with session_factory() as session:
+                repository = SQLAlchemyOrderRepository(session)
+                return await repository.claim_checkout(user_id, "shared-key", "fingerprint")
+
+        first_user_claims = await asyncio.gather(claim(1), claim(1))
+        second_user_claim = await claim(2)
+
+        assert sum(owns_claim for owns_claim, _ in first_user_claims) == 1
+        assert second_user_claim[0] is True
+        async with session_factory() as session:
+            records = await session.execute(select(CheckoutIdempotencyRecord))
+            assert len(records.scalars().all()) == 2
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -335,3 +492,83 @@ async def test_admin_cannot_skip_order_status_transition(admin_client, db_sessio
 
     assert response.status_code == 400
     assert "Invalid transition" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_admin_cannot_cancel_order_through_status_update(admin_client, db_session):
+    await _seed_order(db_session)
+    endpoint = "/api/v1/orders/admin/ORD-TEST-001/status"
+
+    response = await admin_client.patch(endpoint, json={"new_status": "Cancelled"})
+
+    assert response.status_code == 403
+    assert "requested by the customer" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_status", ["Pending", "Processing"])
+async def test_customer_can_cancel_processing_order_and_restock_once(
+    user_client, db_session, monkeypatch, order_status
+):
+    product_id = await _seed_cancellable_order(db_session, order_status=order_status)
+    gateway = PaymentGatewayFactory.get_gateway("stripe")
+    refund_calls = []
+    original_refund = gateway.refund
+
+    async def record_refund(transaction_id, amount, idempotency_key=None):
+        refund_calls.append(idempotency_key)
+        return await original_refund(transaction_id, amount, idempotency_key)
+
+    monkeypatch.setattr(PaymentGatewayFactory, "get_gateway", lambda _method: gateway)
+    monkeypatch.setattr(gateway, "refund", record_refund)
+    endpoint = "/api/v1/orders/history/ORD-CANCEL-001/cancel"
+    response = await user_client.post(endpoint)
+    retry = await user_client.post(endpoint)
+
+    assert response.status_code == retry.status_code == 200
+    assert response.json()["order_status"] == "Cancelled"
+    assert response.json()["payment_status"] == "Refunded"
+    assert len(refund_calls) == 1
+    stock = await db_session.execute(select(Product.stock).where(Product.id == product_id))
+    assert stock.scalar_one() == 5
+
+
+@pytest.mark.asyncio
+async def test_customer_cannot_cancel_shipped_order(user_client, db_session):
+    await _seed_cancellable_order(db_session, order_status="Shipped")
+
+    response = await user_client.post(
+        "/api/v1/orders/history/ORD-CANCEL-001/cancel"
+    )
+
+    assert response.status_code == 400
+    assert "Invalid transition" in response.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_failed_refund_does_not_cancel_or_restock(user_client, db_session, monkeypatch):
+    product_id = await _seed_cancellable_order(db_session)
+
+    class FailedRefundGateway:
+        async def refund(self, transaction_id, amount, idempotency_key=None):
+            return PaymentResult(
+                success=False,
+                transaction_id="failed-refund",
+                status="Failed",
+                message="Refund unavailable",
+            )
+
+    monkeypatch.setattr(
+        PaymentGatewayFactory, "get_gateway", lambda _method: FailedRefundGateway()
+    )
+    response = await user_client.post(
+        "/api/v1/orders/history/ORD-CANCEL-001/cancel"
+    )
+
+    assert response.status_code == 502
+    order = await db_session.execute(
+        select(Order).where(Order.order_id == "ORD-CANCEL-001")
+    )
+    assert order.scalar_one().order_status == "Processing"
+    stock = await db_session.execute(select(Product.stock).where(Product.id == product_id))
+    assert stock.scalar_one() == 3

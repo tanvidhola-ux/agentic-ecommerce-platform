@@ -1,6 +1,6 @@
 # app/orders/models.py
 from decimal import Decimal
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Numeric
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Numeric, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 from app.auth.models import User
@@ -50,15 +50,16 @@ class CartItem(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        UniqueConstraint("user_id", "idempotency_id", name="uq_orders_user_idempotency"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     
     # Unique Public Order ID (e.g., "ORD-2026-X8F2B")
     # We expose this to the user instead of our database internal integer 'id' for security.
     order_id: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
-    idempotency_id: Mapped[Optional[str]] = mapped_column(
-        String(100), unique=True, index=True, nullable=True
-    )
+    idempotency_id: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
     
     shipping_address: Mapped[str] = mapped_column(String(500), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(50), default="Cash on Delivery", nullable=False)
@@ -100,3 +101,38 @@ class OrderItem(Base):
         Integer, ForeignKey("products.id", ondelete="SET NULL"), nullable=True 
     )
     product: Mapped["Product"] = relationship("Product")
+
+
+class CheckoutIdempotencyRecord(Base):
+    __tablename__ = "checkout_idempotency_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_checkout_idempotency_user_key"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False)
+    request_fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(20), default="processing", nullable=False)
+    order_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("orders.id", ondelete="SET NULL"), unique=True, nullable=True
+    )
+    failure_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    failure_message: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    lease_expires_at: Mapped[Optional[datetime.datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    created_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime.datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+    order: Mapped[Optional["Order"]] = relationship("Order")
+
+

@@ -1,16 +1,26 @@
 # app/orders/service.py
+import asyncio
+import hashlib
+import json
 import uuid
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from typing import List, Optional
 from fastapi import HTTPException, status
 
 from app.orders.repository import AbstractOrderRepository
-from app.orders.entities import CartEntity, OrderEntity, quantize_money
+from app.orders.entities import (
+    CartEntity,
+    OrderEntity,
+    quantize_money,
+)
 from app.catalog.repository import AbstractCatalogRepository
 from app.orders.states import OrderStateFactory
 from app.discounts.service import DiscountService
 from app.payments.factory import PaymentGatewayFactory
 from app.core.events import event_bus
+
+CHECKOUT_REPLAY_POLL_INTERVAL = 0.05
+CHECKOUT_REPLAY_POLL_ATTEMPTS = 100
 
 
 class OrderService:
@@ -68,66 +78,102 @@ class OrderService:
         user_email: str,
         address_id: int,
         payment_method: str,
+        idempotency_key: str,
         coupon_code: Optional[str] = None,
-        idempotency_key: Optional[str] = None,
     ) -> OrderEntity:
-        if idempotency_key:
-            existing = await self.repo.get_order_by_idempotency_key(idempotency_key, user_id)
-            if existing:
-                return existing
-
-        # 1. Load cart & verify not empty
-        cart = await self.repo.get_or_create_cart(user_id)
-        if not cart.items:
-            raise HTTPException(status_code=400, detail="Your shopping cart is empty.")
-
-        # 2. Verify shipping address
-        shipping_address = await self.repo.get_user_address(address_id, user_id)
-        if not shipping_address:
-            raise HTTPException(status_code=404, detail="Selected shipping address not found.")
-
-        # 3. Validate stock for all items
-        for item in cart.items:
-            if item.quantity > item.product_stock:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Product '{item.product_name}' only has {item.product_stock} left."
-                )
-
-        # 4. Apply Discount (selected coupon OR auto-pick best!)
-        discount_amt, applied_discount = await self.discount_service.calculate_best_or_selected_discount(
-            cart.grand_total, coupon_code
+        fingerprint_payload = json.dumps(
+            {
+                "address_id": address_id,
+                "payment_method": payment_method.strip().lower(),
+                "coupon_code": coupon_code,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         )
-        discount_amt = Decimal(str(discount_amt)).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
-        final_total = max(
-            Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)
+        request_fingerprint = hashlib.sha256(fingerprint_payload.encode("utf-8")).hexdigest()
+        owns_claim, existing_claim = await self.repo.claim_checkout(
+            user_id, idempotency_key, request_fingerprint
         )
 
-        # 5. Charge Payment via Factory + Strategy
+        if existing_claim and existing_claim.request_fingerprint not in (
+            None, request_fingerprint
+        ):
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency-Key was already used with different checkout parameters.",
+            )
+
+        if not owns_claim:
+            claim = existing_claim
+            for _ in range(CHECKOUT_REPLAY_POLL_ATTEMPTS):
+                if claim and claim.status == "completed":
+                    if claim.order:
+                        return claim.order
+                    raise HTTPException(status_code=500, detail="Completed checkout has no order.")
+                if claim and claim.status == "failed":
+                    raise HTTPException(
+                        status_code=claim.failure_status or 400,
+                        detail=claim.failure_message or "Checkout failed.",
+                    )
+                await asyncio.sleep(CHECKOUT_REPLAY_POLL_INTERVAL)
+                claim = await self.repo.get_checkout_claim(user_id, idempotency_key)
+                if claim and claim.request_fingerprint not in (None, request_fingerprint):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Idempotency-Key was already used with different checkout parameters.",
+                    )
+            raise HTTPException(
+                status_code=409,
+                detail="Checkout is still processing. Retry with the same Idempotency-Key.",
+                headers={"Retry-After": "1"},
+            )
+
+        # A previous attempt may have committed the order before it could mark the claim complete.
+        existing_order = await self.repo.get_order_by_idempotency_key(idempotency_key, user_id)
+        if existing_order:
+            await self.repo.complete_checkout_claim(
+                user_id, idempotency_key, existing_order.id
+            )
+            return existing_order
+
         try:
+            quote = await self._calculate_checkout(
+                user_id, address_id, payment_method, coupon_code
+            )
             gateway = PaymentGatewayFactory.get_gateway(payment_method)
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        except ValueError as error:
+            await self.repo.fail_checkout_claim(user_id, idempotency_key, 400, str(error))
+            raise HTTPException(status_code=400, detail=str(error))
+        except HTTPException as error:
+            await self.repo.fail_checkout_claim(
+                user_id, idempotency_key, error.status_code, str(error.detail)
+            )
+            raise
 
-        payment_result = await gateway.charge(final_total)
+        # The provider key stays stable when an expired claim is retried after a timeout.
+        provider_key = hashlib.sha256(
+            f"{user_id}:{idempotency_key}".encode("utf-8")
+        ).hexdigest()
+        payment_result = await gateway.charge(quote["final_total"], idempotency_key=provider_key)
         if not payment_result.success:
-            raise HTTPException(status_code=402, detail=f"Payment failed: {payment_result.message}")
+            message = f"Payment failed: {payment_result.message}"
+            await self.repo.fail_checkout_claim(user_id, idempotency_key, 402, message)
+            raise HTTPException(status_code=402, detail=message)
 
         # 6. Create Order, decrement stock, clear cart
         tracking_id = f"ORD-2026-{str(uuid.uuid4())[:8].upper()}"
         order = await self.repo.create_order_from_cart(
             user_id=user_id,
             order_tracking_id=tracking_id,
-            shipping_address=shipping_address,
+            shipping_address=quote["shipping_address"],
             payment_method=payment_method,
             payment_status=payment_result.status,
-            total_price=final_total,
+            total_price=quote["final_total"],
             idempotency_key=idempotency_key,
         )
-        if applied_discount:
-            await self.discount_service.repo.increment_usage(applied_discount.id)
+        await self.repo.complete_checkout_claim(user_id, idempotency_key, order.id)
+        if quote["applied_discount"]:
+            await self.discount_service.repo.increment_usage(quote["applied_discount"].id)
 
         # 7. Publish Event (Observer Pattern -> triggers Invoice + Email/SMS/WhatsApp!)
         await event_bus.publish(
@@ -151,43 +197,57 @@ class OrderService:
             raise HTTPException(status_code=404, detail="Order not found.")
         return order
 
-    async def cancel_order(self, tracking_id: str, user_id: int, user_email: str) -> OrderEntity:
+    async def cancel_order(self, tracking_id: str, user_id: int) -> OrderEntity:
         order = await self.get_order_details(tracking_id, user_id)
-
-        # 1. State Pattern check!
+        if order.order_status.lower() == "cancelled":
+            return order
         try:
             state = OrderStateFactory.get_state(order.order_status)
             state.ensure_cancellable()
-        except ValueError as e:
-            raise HTTPException(status_code=400, detail=str(e))
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error))
 
-        # 2. Refund if paid
-        new_payment_status = "Cancelled"
-        if order.payment_status == "Paid":
+        payment_status = "Cancelled"
+        if order.payment_status.lower() == "paid":
             gateway = PaymentGatewayFactory.get_gateway(order.payment_method)
-            refund_res = await gateway.refund(order.order_id, order.total_price)
-            new_payment_status = refund_res.status
+            refund_key = hashlib.sha256(
+                f"order-cancellation:{order.user_id}:{order.id}".encode("utf-8")
+            ).hexdigest()
+            refund_result = await gateway.refund(
+                order.order_id,
+                order.total_price,
+                idempotency_key=refund_key,
+            )
+            if not refund_result.success:
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Payment refund failed: {refund_result.message}",
+                )
+            payment_status = refund_result.status
 
-        # 3. Update status & restock
-        updated_order = await self.repo.update_order_status_and_restock(
-            order.id, "Cancelled", new_payment_status
+        cancelled_order = await self.repo.cancel_order_and_restock(
+            order.id, user_id, order.order_status, payment_status
         )
+        if cancelled_order:
+            return cancelled_order
 
-        # 4. Publish cancellation event
-        await event_bus.publish(
-            "order_cancelled",
-            {
-                "order_id": updated_order.order_id,
-                "user_email": user_email,
-                "payment_status": updated_order.payment_status,
-            },
+        latest_order = await self.repo.get_order_by_tracking_id(tracking_id, user_id)
+        if latest_order and latest_order.order_status.lower() == "cancelled":
+            return latest_order
+        raise HTTPException(
+            status_code=409,
+            detail="Order status changed while cancellation was being processed.",
         )
-        return updated_order
 
     async def advance_order_status(self, tracking_id: str, new_status: str) -> OrderEntity:
         order = await self.repo.get_order_by_tracking_id_admin(tracking_id)
         if not order:
             raise HTTPException(status_code=404, detail="Order not found.")
+        if new_status.lower() == "cancelled":
+            raise HTTPException(
+                status_code=403,
+                detail="Order cancellation must be requested by the customer.",
+            )
         try:
             state = OrderStateFactory.get_state(order.order_status)
             state.validate_transition(new_status)
@@ -195,19 +255,47 @@ class OrderService:
             raise HTTPException(status_code=400, detail=str(e))
         return await self.repo.update_order_status(order.id, new_status)
 
-    async def preview_checkout(self, user_id: int, coupon_code: Optional[str] = None) -> dict:
+    async def _calculate_checkout(
+        self,
+        user_id: int,
+        address_id: int,
+        payment_method: str,
+        coupon_code: Optional[str],
+    ) -> dict:
         cart = await self.repo.get_or_create_cart(user_id)
         if not cart.items:
             raise HTTPException(status_code=400, detail="Your shopping cart is empty.")
+
+        for item in cart.items:
+            if not item.is_available:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Product '{item.product_name}' is unavailable.",
+                )
+            if item.quantity > item.product_stock:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Product '{item.product_name}' only has {item.product_stock} left.",
+                )
+
+        shipping_address = await self.repo.get_user_address(address_id, user_id)
+        if not shipping_address:
+            raise HTTPException(status_code=404, detail="Selected shipping address not found.")
+
         discount_amt, applied = await self.discount_service.calculate_best_or_selected_discount(
             cart.grand_total, coupon_code
         )
         discount_amt = quantize_money(discount_amt)
+        final_total = max(
+            Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)
+        )
         return {
             "subtotal": cart.grand_total,
             "discount_code": applied.code if applied else None,
             "discount_amount": discount_amt,
-            "final_total": max(Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)),
-            "items_count": sum(i.quantity for i in cart.items),
+            "final_total": final_total,
+            "items_count": sum(item.quantity for item in cart.items),
+            "shipping_address": shipping_address,
+            "applied_discount": applied,
         }
 

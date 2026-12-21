@@ -15,9 +15,7 @@ class AbstractOrderState(ABC):
             )
 
     def ensure_cancellable(self) -> None:
-        if "cancelled" not in self.allowed_transitions():
-            raise ValueError(f"Order cannot be cancelled in its current state.")
-
+        self.validate_transition("cancelled")
 
 class OrderStateFactory:
     _registry: Dict[str, Type[AbstractOrderState]] = {}
@@ -56,7 +54,3 @@ class DeliveredState(AbstractOrderState):
         return []
 
 
-@OrderStateFactory.register("cancelled")
-class CancelledState(AbstractOrderState):
-    def allowed_transitions(self) -> List[str]:
-        return []

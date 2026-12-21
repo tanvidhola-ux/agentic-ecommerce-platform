@@ -56,3 +56,18 @@ class OrderEntity:
     id: Optional[int] = None
     created_at: Optional[datetime] = None
     items: List[OrderItemEntity] = field(default_factory=list)
+    user_email: Optional[str] = None
+
+
+@dataclass
+class CheckoutClaimEntity:
+    user_id: int
+    idempotency_key: str
+    request_fingerprint: Optional[str]
+    status: str
+    order: Optional[OrderEntity] = None
+    failure_status: Optional[int] = None
+    failure_message: Optional[str] = None
+    lease_expires_at: Optional[datetime] = None
+
+

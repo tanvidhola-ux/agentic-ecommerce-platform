@@ -1,14 +1,30 @@
 # app/orders/repository.py
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from app.orders.models import Cart, CartItem, Order, OrderItem
-from app.orders.entities import CartEntity, CartItemEntity, OrderEntity, OrderItemEntity
+from app.orders.models import (
+    Cart,
+    CartItem,
+    CheckoutIdempotencyRecord,
+    Order,
+    OrderItem,
+)
+from app.orders.entities import (
+    CartEntity,
+    CartItemEntity,
+    CheckoutClaimEntity,
+    OrderEntity,
+    OrderItemEntity,
+)
 from app.catalog.models import Product
 from app.auth.models import UserAddress
 
@@ -60,11 +76,38 @@ class AbstractOrderRepository(ABC):
         pass
 
     @abstractmethod
-    async def update_order_status_and_restock(
-        self, order_id: int, new_order_status: str, new_payment_status: str
-    ) -> OrderEntity:
+    async def claim_checkout(
+        self, user_id: int, key: str, request_fingerprint: str
+    ) -> Tuple[bool, Optional[CheckoutClaimEntity]]:
         pass
 
+    @abstractmethod
+    async def get_checkout_claim(
+        self, user_id: int, key: str
+    ) -> Optional[CheckoutClaimEntity]:
+        pass
+
+    @abstractmethod
+    async def complete_checkout_claim(
+        self, user_id: int, key: str, order_id: int
+    ) -> None:
+        pass
+
+    @abstractmethod
+    async def fail_checkout_claim(
+        self, user_id: int, key: str, failure_status: int, failure_message: str
+    ) -> None:
+        pass
+
+    @abstractmethod
+    async def cancel_order_and_restock(
+        self,
+        order_id: int,
+        user_id: int,
+        expected_status: str,
+        payment_status: str,
+    ) -> Optional[OrderEntity]:
+        pass
 
 class SQLAlchemyOrderRepository(AbstractOrderRepository):
     def __init__(self, db: AsyncSession):
@@ -236,7 +279,15 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
             items=order_items,
         )
         self.db.add(new_order)
-        await self.db.commit()
+        try:
+            await self.db.commit()
+        except IntegrityError:
+            await self.db.rollback()
+            if idempotency_key:
+                existing = await self.get_order_by_idempotency_key(idempotency_key, user_id)
+                if existing:
+                    return existing
+            raise
 
         final_query = select(Order).where(Order.id == new_order.id).options(
             selectinload(Order.items).selectinload(OrderItem.product)
@@ -264,6 +315,134 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         order = result.scalars().first()
         return self._to_order_entity(order) if order else None
 
+    def _to_checkout_claim_entity(
+        self, record: CheckoutIdempotencyRecord
+    ) -> CheckoutClaimEntity:
+        return CheckoutClaimEntity(
+            user_id=record.user_id,
+            idempotency_key=record.idempotency_key,
+            request_fingerprint=record.request_fingerprint,
+            status=record.status,
+            order=self._to_order_entity(record.order) if record.order else None,
+            failure_status=record.failure_status,
+            failure_message=record.failure_message,
+            lease_expires_at=record.lease_expires_at,
+        )
+
+    async def get_checkout_claim(
+        self, user_id: int, key: str
+    ) -> Optional[CheckoutClaimEntity]:
+        query = (
+            select(CheckoutIdempotencyRecord)
+            .where(
+                CheckoutIdempotencyRecord.user_id == user_id,
+                CheckoutIdempotencyRecord.idempotency_key == key,
+            )
+            .options(
+                selectinload(CheckoutIdempotencyRecord.order)
+                .selectinload(Order.items)
+                .selectinload(OrderItem.product)
+            )
+        )
+        record = (await self.db.execute(query)).scalars().first()
+        claim = self._to_checkout_claim_entity(record) if record else None
+        await self.db.commit()
+        return claim
+
+    async def claim_checkout(
+        self, user_id: int, key: str, request_fingerprint: str
+    ) -> Tuple[bool, Optional[CheckoutClaimEntity]]:
+        now = datetime.now(timezone.utc)
+        lease_expires_at = now + timedelta(minutes=10)
+        dialect_name = self.db.get_bind().dialect.name
+        values = {
+            "user_id": user_id,
+            "idempotency_key": key,
+            "request_fingerprint": request_fingerprint,
+            "status": "processing",
+            "lease_expires_at": lease_expires_at,
+        }
+        if dialect_name == "sqlite":
+            statement = sqlite_insert(CheckoutIdempotencyRecord).values(**values)
+        elif dialect_name == "postgresql":
+            statement = postgresql_insert(CheckoutIdempotencyRecord).values(**values)
+        else:
+            raise RuntimeError(f"Unsupported checkout idempotency database: {dialect_name}")
+        statement = statement.on_conflict_do_nothing(
+            index_elements=["user_id", "idempotency_key"]
+        )
+        result = await self.db.execute(statement)
+        await self.db.commit()
+        if result.rowcount == 1:
+            return True, None
+
+        existing = await self.get_checkout_claim(user_id, key)
+        if not existing:
+            raise RuntimeError("Checkout idempotency claim disappeared after conflict.")
+        if (
+            existing.request_fingerprint is not None
+            and existing.request_fingerprint != request_fingerprint
+        ):
+            return False, existing
+
+        expires_at = existing.lease_expires_at
+        if expires_at and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if existing.status == "processing" and expires_at and expires_at <= now:
+            reclaim = await self.db.execute(
+                update(CheckoutIdempotencyRecord)
+                .where(
+                    CheckoutIdempotencyRecord.user_id == user_id,
+                    CheckoutIdempotencyRecord.idempotency_key == key,
+                    CheckoutIdempotencyRecord.status == "processing",
+                    CheckoutIdempotencyRecord.lease_expires_at <= now,
+                )
+                .values(lease_expires_at=lease_expires_at)
+            )
+            await self.db.commit()
+            if reclaim.rowcount == 1:
+                return True, existing
+        return False, existing
+
+    async def complete_checkout_claim(
+        self, user_id: int, key: str, order_id: int
+    ) -> None:
+        await self.db.execute(
+            update(CheckoutIdempotencyRecord)
+            .where(
+                CheckoutIdempotencyRecord.user_id == user_id,
+                CheckoutIdempotencyRecord.idempotency_key == key,
+                CheckoutIdempotencyRecord.status == "processing",
+            )
+            .values(
+                status="completed",
+                order_id=order_id,
+                failure_status=None,
+                failure_message=None,
+                lease_expires_at=None,
+            )
+        )
+        await self.db.commit()
+
+    async def fail_checkout_claim(
+        self, user_id: int, key: str, failure_status: int, failure_message: str
+    ) -> None:
+        await self.db.execute(
+            update(CheckoutIdempotencyRecord)
+            .where(
+                CheckoutIdempotencyRecord.user_id == user_id,
+                CheckoutIdempotencyRecord.idempotency_key == key,
+                CheckoutIdempotencyRecord.status == "processing",
+            )
+            .values(
+                status="failed",
+                failure_status=failure_status,
+                failure_message=failure_message[:500],
+                lease_expires_at=None,
+            )
+        )
+        await self.db.commit()
+
     async def get_order_by_idempotency_key(
         self, key: str, user_id: int
     ) -> Optional[OrderEntity]:
@@ -275,33 +454,64 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         order = (await self.db.execute(query)).scalars().first()
         return self._to_order_entity(order) if order else None
 
-    async def update_order_status_and_restock(
-        self, order_id: int, new_order_status: str, new_payment_status: str
-    ) -> OrderEntity:
-        query = (
+    async def cancel_order_and_restock(
+        self,
+        order_id: int,
+        user_id: int,
+        expected_status: str,
+        payment_status: str,
+    ) -> Optional[OrderEntity]:
+        result = await self.db.execute(
+            update(Order)
+            .where(
+                Order.id == order_id,
+                Order.user_id == user_id,
+                Order.order_status == expected_status,
+                Order.order_status.in_(["Pending", "Processing"]),
+            )
+            .values(order_status="Cancelled", payment_status=payment_status)
+        )
+        if result.rowcount != 1:
+            await self.db.rollback()
+            return None
+
+        items = await self.db.execute(
+            select(OrderItem.product_id, OrderItem.quantity).where(
+                OrderItem.order_id == order_id
+            )
+        )
+        for product_id, quantity in items.all():
+            if product_id is not None:
+                await self.db.execute(
+                    update(Product)
+                    .where(Product.id == product_id)
+                    .values(stock=Product.stock + quantity)
+                )
+
+        await self.db.commit()
+        order_query = (
             select(Order)
-            .where(Order.id == order_id)
+            .where(Order.id == order_id, Order.user_id == user_id)
             .options(selectinload(Order.items).selectinload(OrderItem.product))
         )
-        order = (await self.db.execute(query)).scalars().first()
-        for item in order.items:
-            if item.product:
-                item.product.stock += item.quantity
-                if item.product.stock > 0:
-                    item.product.is_available = True
-        order.order_status = new_order_status
-        order.payment_status = new_payment_status
-        await self.db.commit()
-        return self._to_order_entity(order)
+        saved_order = (await self.db.execute(order_query)).scalars().first()
+        return self._to_order_entity(saved_order) if saved_order else None
 
     async def get_order_by_tracking_id_admin(self, tracking_id: str) -> Optional[OrderEntity]:
         query = (
             select(Order)
             .where(Order.order_id == tracking_id)
-            .options(selectinload(Order.items).selectinload(OrderItem.product))
+            .options(
+                selectinload(Order.items).selectinload(OrderItem.product),
+                selectinload(Order.user),
+            )
         )
         order = (await self.db.execute(query)).scalars().first()
-        return self._to_order_entity(order) if order else None
+        if not order:
+            return None
+        entity = self._to_order_entity(order)
+        entity.user_email = order.user.email
+        return entity
 
     async def update_order_status(self, order_id: int, new_status: str) -> OrderEntity:
         query = (

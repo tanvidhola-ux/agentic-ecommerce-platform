@@ -34,14 +34,6 @@ class OrderCreate(BaseModel):
     coupon_code: Optional[str] = Field(None, description="Leave blank to auto-apply best offer!")
 
 
-class CheckoutPreviewOut(BaseModel):
-    subtotal: float
-    discount_code: Optional[str]
-    discount_amount: float
-    final_total: float
-    items_count: int
-
-
 class OrderStatusUpdate(BaseModel):
     new_status: str
 
