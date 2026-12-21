@@ -1,7 +1,12 @@
 # app/orders/entities.py
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
+
+
+def quantize_money(value: Decimal | float | int) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 @dataclass
@@ -9,14 +14,14 @@ class CartItemEntity:
     product_id: int
     quantity: int
     product_name: str = ""
-    product_price: float = 0.0
+    product_price: Decimal = Decimal("0.00")
     product_stock: int = 0
     is_available: bool = True
     id: Optional[int] = None
 
     @property
-    def subtotal(self) -> float:
-        return round(self.product_price * self.quantity, 2)
+    def subtotal(self) -> Decimal:
+        return quantize_money(self.product_price * self.quantity)
 
 
 @dataclass
@@ -26,15 +31,15 @@ class CartEntity:
     items: List[CartItemEntity] = field(default_factory=list)
 
     @property
-    def grand_total(self) -> float:
-        return round(sum(item.subtotal for item in self.items), 2)
+    def grand_total(self) -> Decimal:
+        return quantize_money(sum((item.subtotal for item in self.items), Decimal("0.00")))
 
 
 @dataclass
 class OrderItemEntity:
     product_id: Optional[int]
     quantity: int
-    price_at_purchase: float
+    price_at_purchase: Decimal
     product_name: str = ""
     id: Optional[int] = None
 
@@ -47,7 +52,7 @@ class OrderEntity:
     payment_method: str
     payment_status: str
     order_status: str
-    total_price: float
+    total_price: Decimal
     id: Optional[int] = None
     created_at: Optional[datetime] = None
     items: List[OrderItemEntity] = field(default_factory=list)

@@ -14,6 +14,7 @@ DATABASE_FILE_PATH = BASE_DIR / "local_store.db"
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Agentic E-commerce Platform"
     API_V1_STR: str = "/api/v1"
+    COOKIE_SECURE: bool = False
     
     # 2. Programmatically generate the absolute SQLite URL using .as_posix() (for Windows slash safety)
     DATABASE_URL: str = os.getenv(

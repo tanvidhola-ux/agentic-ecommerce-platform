@@ -39,6 +39,10 @@ class AbstractAuthRepository(ABC):
         pass
 
     @abstractmethod
+    async def revoke_all_user_tokens(self, user_id: int) -> None:
+        pass
+
+    @abstractmethod
     async def save_refresh_token(
         self, user_id: int, token_hash: str, expires_at: datetime, device_info: str = "Unknown Device"
     ) -> RefreshTokenEntity:

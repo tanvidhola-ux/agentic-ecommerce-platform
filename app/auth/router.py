@@ -4,6 +4,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 from typing import List
 
 from app.core.dependencies import get_auth_service, get_current_user
+from app.core.config import settings
 from app.auth.service import AuthService
 from app.auth.entities import UserEntity
 from app.auth.schemas import UserCreate, UserOut, AddressCreate, AddressOut
@@ -32,10 +33,10 @@ async def login_for_access_token(
         key="refresh_token",
         value=refresh_token,
         httponly=True,
-        secure=False,
+        secure=settings.COOKIE_SECURE,
         samesite="lax",
         max_age=7 * 24 * 60 * 60,
-        path="/api/v1/auth/refresh",
+        path="/api/v1/auth",
     )
     return {"access_token": access_token, "token_type": "bearer", "expires_in": 600}
 
@@ -77,7 +78,11 @@ async def logout_current_device(
     service: AuthService = Depends(get_auth_service),
 ):
     device = await service.logout(request.cookies.get("refresh_token"))
-    response.delete_cookie(key="refresh_token", path="/api/v1/auth/refresh")
+    response.delete_cookie(
+        key="refresh_token",
+        secure=settings.COOKIE_SECURE,
+        path="/api/v1/auth",
+    )
     return {
         "message": "Logged out of current device successfully.",
         "device": device or "Unknown Device",

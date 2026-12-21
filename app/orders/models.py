@@ -1,12 +1,13 @@
 # app/orders/models.py
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Float
+from decimal import Decimal
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, Integer, Numeric
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 from app.auth.models import User
 from app.catalog.models import Product
 from app.core.database import Base
 import datetime
-from typing import List
+from typing import List, Optional
 
 class Cart(Base):
     __tablename__ = "carts"
@@ -55,12 +56,15 @@ class Order(Base):
     # Unique Public Order ID (e.g., "ORD-2026-X8F2B")
     # We expose this to the user instead of our database internal integer 'id' for security.
     order_id: Mapped[str] = mapped_column(String(50), unique=True, index=True, nullable=False)
+    idempotency_id: Mapped[Optional[str]] = mapped_column(
+        String(100), unique=True, index=True, nullable=True
+    )
     
     shipping_address: Mapped[str] = mapped_column(String(500), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(50), default="Cash on Delivery", nullable=False)
     payment_status: Mapped[str] = mapped_column(String(50), default="Pending", nullable=False)
     order_status: Mapped[str] = mapped_column(String(50), default="Processing", nullable=False)
-    total_price: Mapped[float] = mapped_column(Float, nullable=False)
+    total_price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Foreign Key linking back to User
@@ -81,7 +85,7 @@ class OrderItem(Base):
     quantity: Mapped[int] = mapped_column(Integer, nullable=False)
     
     # 🌟 Snapshotted Price at the Moment of Purchase!
-    price_at_purchase: Mapped[float] = mapped_column(Float, nullable=False) 
+    price_at_purchase: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
 
     # Foreign Key linking back to parent Order
     order_id: Mapped[int] = mapped_column(

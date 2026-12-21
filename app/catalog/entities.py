@@ -1,6 +1,7 @@
 # app/catalog/entities.py
 from dataclasses import dataclass,field
 from datetime import datetime
+from decimal import Decimal
 from typing import List, Optional, Dict, Any
 
 @dataclass
@@ -16,10 +17,12 @@ class CategoryEntity:
 class ProductEntity:
     name: str
     slug: str
-    price: float
+    price: Decimal
     stock: int
     category_id: int
     description: Optional[str] = None
+    brand: Optional[str] = None
+    image_url: Optional[str] = None
     is_available: bool = True
     attributes: Optional[Dict[str, Any]] = None
     id: Optional[int] = None

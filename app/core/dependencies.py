@@ -1,12 +1,13 @@
 # app/core/dependencies.py
-from fastapi import Depends
+from fastapi import Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.security import OAuth2PasswordBearer
+from app.core.config import settings
 from app.auth.service import AuthService
 from app.auth.repository import SQLAlchemyAuthRepository
 from app.auth.entities import UserEntity
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.API_V1_STR}/auth/login")
 
 from app.core.database import get_db_session
 from app.catalog.repository import SQLAlchemyCatalogRepository
@@ -39,3 +40,11 @@ async def get_current_user(
     service: AuthService = Depends(get_auth_service),
 ) -> UserEntity:
     return await service.get_current_user(token)
+
+async def require_admin(user: UserEntity = Depends(get_current_user)) -> UserEntity:
+    if not user.is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required.",
+        )
+    return user

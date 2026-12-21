@@ -1,12 +1,13 @@
 # app/discounts/factory.py
 from abc import ABC, abstractmethod
+from decimal import Decimal
 from typing import Dict, Type
 from app.discounts.entities import DiscountEntity
 
 
 class AbstractDiscountStrategy(ABC):
     @abstractmethod
-    def calculate_discount_amount(self, discount: DiscountEntity, order_total: float) -> float:
+    def calculate_discount_amount(self, discount: DiscountEntity, order_total: Decimal) -> Decimal:
         pass
 
 

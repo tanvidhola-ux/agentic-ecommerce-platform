@@ -1,15 +1,23 @@
 # app/orders/router.py
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from typing import List
+from typing import List, Optional
 
 from app.core.database import get_db_session
-from app.auth.security import oauth2_scheme, verify_access_token
+from app.auth.security import verify_access_token
 from app.auth.models import User
+from app.auth.entities import UserEntity
 from app.orders.service import OrderService
-from app.orders.schemas import CartItemCreate, CartOut, OrderCreate, OrderOut
-from app.core.dependencies import get_order_service
+from app.orders.schemas import (
+    CartItemCreate,
+    CartOut,
+    CheckoutPreviewOut,
+    OrderCreate,
+    OrderOut,
+    OrderStatusUpdate,
+)
+from app.core.dependencies import get_current_user, get_order_service, oauth2_scheme, require_admin
 
 router = APIRouter(prefix="/orders", tags=["Shopping Cart & Orders"])
 
@@ -68,7 +76,8 @@ async def remove_item_from_cart(
 @router.post("/checkout", response_model=OrderOut, status_code=status.HTTP_201_CREATED)
 async def checkout_cart(
     order_data: OrderCreate,
-    user: User = Depends(get_current_user_from_db),
+    idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
+    user: UserEntity = Depends(get_current_user),
     service: OrderService = Depends(get_order_service),
 ):
     return await service.checkout(
@@ -77,7 +86,17 @@ async def checkout_cart(
         address_id=order_data.address_id,
         payment_method=order_data.payment_method,
         coupon_code=order_data.coupon_code,
+        idempotency_key=idempotency_key,
     )
+
+
+@router.post("/checkout/preview", response_model=CheckoutPreviewOut)
+async def preview_checkout(
+    coupon_code: Optional[str] = None,
+    user: UserEntity = Depends(get_current_user),
+    service: OrderService = Depends(get_order_service),
+):
+    return await service.preview_checkout(user.id, coupon_code)
 
 
 @router.get("/history", response_model=List[OrderOut])
@@ -104,3 +123,13 @@ async def cancel_order(
     service: OrderService = Depends(get_order_service),
 ):
     return await service.cancel_order(order_tracking_id, user.id, user.email)
+
+
+@router.patch("/admin/{order_tracking_id}/status", response_model=OrderOut)
+async def update_order_status(
+    order_tracking_id: str,
+    status_data: OrderStatusUpdate,
+    admin: UserEntity = Depends(require_admin),
+    service: OrderService = Depends(get_order_service),
+):
+    return await service.advance_order_status(order_tracking_id, status_data.new_status)

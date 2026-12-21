@@ -44,9 +44,27 @@ class AbstractCatalogRepository(ABC):
         pass
 
     @abstractmethod
+    async def update_product(self, product_id: int, updates: dict) -> Optional[ProductEntity]:
+        pass
+
+    @abstractmethod
+    async def delete_product(self, product_id: int) -> bool:
+        pass
+
+    @abstractmethod
     async def list_products(
-        self, category_slug: Optional[str], search: Optional[str],
-        sort: Optional[str], page: int, limit: int
+        self,
+        category_slug: Optional[str] = None,
+        search: Optional[str] = None,
+        brand: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None,
+        in_stock_only: bool = False,
+        attr_key: Optional[str] = None,
+        attr_value: Optional[str] = None,
+        sort: Optional[str] = None,
+        page: int = 1,
+        limit: int = 10,
     ) -> List[ProductEntity]:
         pass
 
@@ -65,7 +83,8 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
     def _to_product_entity(self, model: Product) -> ProductEntity:
         return ProductEntity(
             id=model.id, name=model.name, slug=model.slug,
-            description=model.description, price=model.price, stock=model.stock,
+            description=model.description, brand=model.brand, image_url=model.image_url,
+            price=model.price, stock=model.stock,
             is_available=model.is_available, attributes=model.attributes,
             category_id=model.category_id, created_at=model.created_at
         )
@@ -120,6 +139,7 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
     async def create_product(self, product: ProductEntity) -> ProductEntity:
         new_model = Product(
             name=product.name, slug=product.slug, description=product.description,
+            brand=product.brand, image_url=product.image_url,
             price=product.price, stock=product.stock, is_available=product.is_available,
             attributes=product.attributes, category_id=product.category_id
         )
@@ -128,9 +148,47 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
         await self.db.refresh(new_model)
         return self._to_product_entity(new_model)
 
+    async def update_product(self, product_id: int, updates: dict) -> Optional[ProductEntity]:
+        result = await self.db.execute(select(Product).where(Product.id == product_id))
+        model = result.scalars().first()
+        if not model:
+            return None
+
+        editable_fields = {
+            "name", "description", "brand", "image_url", "price", "stock",
+            "is_available", "attributes", "category_id",
+        }
+        for field, value in updates.items():
+            if field not in editable_fields:
+                raise ValueError(f"Unsupported product field: {field}")
+            setattr(model, field, value)
+
+        await self.db.commit()
+        await self.db.refresh(model)
+        return self._to_product_entity(model)
+
+    async def delete_product(self, product_id: int) -> bool:
+        result = await self.db.execute(select(Product).where(Product.id == product_id))
+        model = result.scalars().first()
+        if not model:
+            return False
+        await self.db.delete(model)
+        await self.db.commit()
+        return True
+
     async def list_products(
-        self, category_slug: Optional[str], search: Optional[str],
-        sort: Optional[str], page: int, limit: int
+        self,
+        category_slug: Optional[str] = None,
+        search: Optional[str] = None,
+        brand: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None,
+        in_stock_only: bool = False,
+        attr_key: Optional[str] = None,
+        attr_value: Optional[str] = None,
+        sort: Optional[str] = None,
+        page: int = 1,
+        limit: int = 10,
     ) -> List[ProductEntity]:
         query = select(Product)
         if category_slug:
@@ -139,6 +197,15 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
             query = query.where(
                 (Product.name.ilike(f"%{search}%")) | (Product.description.ilike(f"%{search}%"))
             )
+        if brand:
+            query = query.where(Product.brand.ilike(brand))
+        if min_price is not None:
+            query = query.where(Product.price >= min_price)
+        if max_price is not None:
+            query = query.where(Product.price <= max_price)
+        if in_stock_only:
+            query = query.where(Product.stock > 0, Product.is_available.is_(True))
+
         if sort == "price_asc":
             query = query.order_by(Product.price.asc())
         elif sort == "price_desc":
@@ -146,21 +213,23 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
         else:
             query = query.order_by(Product.created_at.desc())
 
-        query = query.offset((page - 1) * limit).limit(limit)
         result = await self.db.execute(query)
-        return [self._to_product_entity(m) for m in result.scalars().all()]
+        entities = [self._to_product_entity(model) for model in result.scalars().all()]
+
+        if attr_key and attr_value:
+            entities = [
+                entity
+                for entity in entities
+                if entity.attributes
+                and str(entity.attributes.get(attr_key, "")).lower() == attr_value.lower()
+            ]
+
+        start = (page - 1) * limit
+        return entities[start : start + limit]
 
     async def get_product_by_id(self, product_id: int) -> Optional[ProductEntity]:
         result = await self.db.execute(select(Product).where(Product.id == product_id))
         model = result.scalars().first()
         if not model:
             return None
-        return ProductEntity(
-            id=model.id,
-            name=model.name,
-            slug=model.slug,
-            price=model.price,
-            stock=model.stock,
-            category_id=model.category_id,
-            is_available=model.is_available,
-        )
+        return self._to_product_entity(model)

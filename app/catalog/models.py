@@ -1,9 +1,10 @@
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, JSON, Float, Integer
+from decimal import Decimal
+from sqlalchemy import String, Boolean, DateTime, ForeignKey, JSON, Numeric, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 from app.core.database import Base
 import datetime
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 class Category(Base):
     __tablename__ = "categories"
@@ -28,7 +29,9 @@ class Product(Base):
     name: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
     description: Mapped[str] = mapped_column(String(1000), nullable=True)
-    price: Mapped[float] = mapped_column(Float, nullable=False)
+    brand: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
+    image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     stock: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_available: Mapped[bool] = mapped_column(Boolean, default=True)
     

@@ -1,20 +1,20 @@
 # app/catalog/router.py
 from fastapi import APIRouter, Depends, status
-from sqlalchemy.ext.asyncio import AsyncSession
 from typing import List, Optional
 from app.catalog.schemas import (
     CategoryCreate, CategoryOut, CategoryDetailOut,
-    ProductCreate, ProductOut, ProductDetailOut
+    ProductCreate, ProductOut, ProductDetailOut, ProductUpdate
 )
 from app.catalog.service import CatalogService
+from app.auth.entities import UserEntity
+from app.core.dependencies import get_catalog_service, require_admin
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])
-
-from app.core.dependencies import get_catalog_service
 
 @router.post("/categories", response_model=CategoryOut, status_code=status.HTTP_201_CREATED)
 async def create_category(
     category_data: CategoryCreate,
+    admin: UserEntity = Depends(require_admin),
     service: CatalogService = Depends(get_catalog_service)
 ):
     return await service.create_category(category_data)
@@ -33,6 +33,7 @@ async def get_category_details(
 @router.post("/products", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
 async def create_product(
     product_data: ProductCreate,
+    admin: UserEntity = Depends(require_admin),
     service: CatalogService = Depends(get_catalog_service)
 ):
     return await service.create_product(product_data)
@@ -41,12 +42,49 @@ async def create_product(
 async def list_products(
     category_slug: Optional[str] = None,
     search: Optional[str] = None,
+    brand: Optional[str] = None,
+    min_price: Optional[float] = None,
+    max_price: Optional[float] = None,
+    in_stock_only: bool = False,
+    attr_key: Optional[str] = None,
+    attr_value: Optional[str] = None,
     sort: Optional[str] = None,
     page: int = 1,
     limit: int = 10,
     service: CatalogService = Depends(get_catalog_service)
 ):
-    return await service.list_products(category_slug, search, sort, page, limit)
+    return await service.list_products(
+        category_slug=category_slug,
+        search=search,
+        brand=brand,
+        min_price=min_price,
+        max_price=max_price,
+        in_stock_only=in_stock_only,
+        attr_key=attr_key,
+        attr_value=attr_value,
+        sort=sort,
+        page=page,
+        limit=limit,
+    )
+
+@router.put("/products/{product_id}", response_model=ProductOut)
+async def update_product(
+    product_id: int,
+    product_data: ProductUpdate,
+    admin: UserEntity = Depends(require_admin),
+    service: CatalogService = Depends(get_catalog_service),
+):
+    return await service.update_product(product_id, product_data)
+
+
+@router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_product(
+    product_id: int,
+    admin: UserEntity = Depends(require_admin),
+    service: CatalogService = Depends(get_catalog_service),
+):
+    await service.delete_product(product_id)
+
 
 @router.get("/products/{slug}", response_model=ProductDetailOut)
 async def get_product_details(

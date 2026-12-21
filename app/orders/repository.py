@@ -1,6 +1,8 @@
 # app/orders/repository.py
 from abc import ABC, abstractmethod
+from decimal import Decimal
 from typing import List, Optional
+from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -40,7 +42,8 @@ class AbstractOrderRepository(ABC):
         shipping_address: str,
         payment_method: str,
         payment_status: str,
-        total_price: float,
+        total_price: Decimal,
+        idempotency_key: Optional[str] = None,
     ) -> OrderEntity:
         pass
 
@@ -50,6 +53,10 @@ class AbstractOrderRepository(ABC):
 
     @abstractmethod
     async def get_order_by_tracking_id(self, tracking_id: str, user_id: int) -> Optional[OrderEntity]:
+        pass
+
+    @abstractmethod
+    async def get_order_by_idempotency_key(self, key: str, user_id: int) -> Optional[OrderEntity]:
         pass
 
     @abstractmethod
@@ -129,7 +136,9 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         await self.db.commit()
 
     async def update_cart_item_qty(self, item_id: int, user_id: int, new_qty: int) -> CartEntity:
-        query = select(CartItem).where(CartItem.id == item_id).options(selectinload(CartItem.cart))
+        query = select(CartItem).where(CartItem.id == item_id).options(
+            selectinload(CartItem.cart), selectinload(CartItem.product)
+        )
         result = await self.db.execute(query)
         item = result.scalars().first()
         if not item:
@@ -139,6 +148,12 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         if new_qty <= 0:
             await self.db.delete(item)
         else:
+            if not item.product:
+                raise LookupError("Cart product no longer exists.")
+            if new_qty > item.product.stock:
+                raise ValueError(
+                    f"Only {item.product.stock} items available in stock. You requested {new_qty}."
+                )
             item.quantity = new_qty
         await self.db.commit()
         return await self.get_or_create_cart(user_id)
@@ -175,7 +190,8 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         shipping_address: str,
         payment_method: str,
         payment_status: str,
-        total_price: float,
+        total_price: Decimal,
+        idempotency_key: Optional[str] = None,
     ) -> OrderEntity:
         cart_query = select(Cart).where(Cart.user_id == user_id).options(
             selectinload(Cart.items).selectinload(CartItem.product)
@@ -184,7 +200,21 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
 
         order_items = []
         for cart_item in cart.items:
-            cart_item.product.stock -= cart_item.quantity
+            stmt = (
+                update(Product)
+                .where(
+                    Product.id == cart_item.product_id,
+                    Product.is_available == True,
+                    Product.stock >= cart_item.quantity,
+                )
+                .values(stock=Product.stock - cart_item.quantity)
+            )
+            result = await self.db.execute(stmt)
+            if result.rowcount == 0:
+                await self.db.rollback()
+                product_name = cart_item.product.name if cart_item.product else "Unknown product"
+                raise ValueError(f"Insufficient stock for '{product_name}'.")
+
             order_items.append(
                 OrderItem(
                     product_id=cart_item.product.id,
@@ -202,6 +232,7 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
             payment_status=payment_status,
             order_status="Processing",
             total_price=total_price,
+            idempotency_id=idempotency_key,
             items=order_items,
         )
         self.db.add(new_order)
@@ -233,6 +264,17 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         order = result.scalars().first()
         return self._to_order_entity(order) if order else None
 
+    async def get_order_by_idempotency_key(
+        self, key: str, user_id: int
+    ) -> Optional[OrderEntity]:
+        query = (
+            select(Order)
+            .where(Order.idempotency_id == key, Order.user_id == user_id)
+            .options(selectinload(Order.items).selectinload(OrderItem.product))
+        )
+        order = (await self.db.execute(query)).scalars().first()
+        return self._to_order_entity(order) if order else None
+
     async def update_order_status_and_restock(
         self, order_id: int, new_order_status: str, new_payment_status: str
     ) -> OrderEntity:
@@ -249,5 +291,25 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
                     item.product.is_available = True
         order.order_status = new_order_status
         order.payment_status = new_payment_status
+        await self.db.commit()
+        return self._to_order_entity(order)
+
+    async def get_order_by_tracking_id_admin(self, tracking_id: str) -> Optional[OrderEntity]:
+        query = (
+            select(Order)
+            .where(Order.order_id == tracking_id)
+            .options(selectinload(Order.items).selectinload(OrderItem.product))
+        )
+        order = (await self.db.execute(query)).scalars().first()
+        return self._to_order_entity(order) if order else None
+
+    async def update_order_status(self, order_id: int, new_status: str) -> OrderEntity:
+        query = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.items).selectinload(OrderItem.product))
+        )
+        order = (await self.db.execute(query)).scalars().first()
+        order.order_status = new_status.capitalize()
         await self.db.commit()
         return self._to_order_entity(order)

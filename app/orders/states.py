@@ -1,13 +1,22 @@
 # app/orders/states.py
 from abc import ABC, abstractmethod
-from typing import Dict, Type
+from typing import Dict, List, Type
 
 
 class AbstractOrderState(ABC):
     @abstractmethod
-    def ensure_cancellable(self) -> None:
-        """Raises ValueError if the order cannot be cancelled in this state."""
+    def allowed_transitions(self) -> List[str]:
         pass
+
+    def validate_transition(self, next_status: str) -> None:
+        if next_status.lower() not in self.allowed_transitions():
+            raise ValueError(
+                f"Invalid transition to '{next_status}'. Allowed: {self.allowed_transitions()}"
+            )
+
+    def ensure_cancellable(self) -> None:
+        if "cancelled" not in self.allowed_transitions():
+            raise ValueError(f"Order cannot be cancelled in its current state.")
 
 
 class OrderStateFactory:
@@ -28,26 +37,26 @@ class OrderStateFactory:
         return state_cls()
 
 
-@OrderStateFactory.register("processing")
 @OrderStateFactory.register("pending")
-class CancellableState(AbstractOrderState):
-    def ensure_cancellable(self) -> None:
-        pass  # Allowed!
+@OrderStateFactory.register("processing")
+class ProcessingState(AbstractOrderState):
+    def allowed_transitions(self) -> List[str]:
+        return ["shipped", "cancelled"]
 
 
 @OrderStateFactory.register("shipped")
 class ShippedState(AbstractOrderState):
-    def ensure_cancellable(self) -> None:
-        raise ValueError("Cannot cancel order. It has already been marked as 'Shipped'.")
+    def allowed_transitions(self) -> List[str]:
+        return ["delivered"]
 
 
 @OrderStateFactory.register("delivered")
 class DeliveredState(AbstractOrderState):
-    def ensure_cancellable(self) -> None:
-        raise ValueError("Cannot cancel order. It has already been marked as 'Delivered'.")
+    def allowed_transitions(self) -> List[str]:
+        return []
 
 
 @OrderStateFactory.register("cancelled")
 class CancelledState(AbstractOrderState):
-    def ensure_cancellable(self) -> None:
-        raise ValueError("Order is already cancelled.")
+    def allowed_transitions(self) -> List[str]:
+        return []

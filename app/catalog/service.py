@@ -4,7 +4,7 @@ from fastapi import HTTPException, status
 
 from app.catalog.repository import AbstractCatalogRepository
 from app.catalog.entities import CategoryEntity, ProductEntity
-from app.catalog.schemas import CategoryCreate, ProductCreate
+from app.catalog.schemas import CategoryCreate, ProductCreate, ProductUpdate
 
 
 class CatalogService:
@@ -52,6 +52,8 @@ class CatalogService:
             name=product_data.name,
             slug=product_data.slug,
             description=product_data.description,
+            brand=product_data.brand,
+            image_url=product_data.image_url,
             price=product_data.price,
             stock=product_data.stock,
             is_available=product_data.is_available,
@@ -60,11 +62,52 @@ class CatalogService:
         )
         return await self.repo.create_product(entity)
 
+    async def update_product(self, product_id: int, data: ProductUpdate) -> ProductEntity:
+        product = await self.repo.update_product(
+            product_id, data.model_dump(exclude_unset=True)
+        )
+        if not product:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Product with ID {product_id} not found.",
+            )
+        return product
+
+    async def delete_product(self, product_id: int) -> None:
+        deleted = await self.repo.delete_product(product_id)
+        if not deleted:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Product with ID {product_id} not found.",
+            )
+
     async def list_products(
-        self, category_slug: Optional[str], search: Optional[str],
-        sort: Optional[str], page: int, limit: int
+        self,
+        category_slug: Optional[str] = None,
+        search: Optional[str] = None,
+        brand: Optional[str] = None,
+        min_price: Optional[float] = None,
+        max_price: Optional[float] = None,
+        in_stock_only: bool = False,
+        attr_key: Optional[str] = None,
+        attr_value: Optional[str] = None,
+        sort: Optional[str] = None,
+        page: int = 1,
+        limit: int = 10,
     ) -> List[ProductEntity]:
-        return await self.repo.list_products(category_slug, search, sort, page, limit)
+        return await self.repo.list_products(
+            category_slug=category_slug,
+            search=search,
+            brand=brand,
+            min_price=min_price,
+            max_price=max_price,
+            in_stock_only=in_stock_only,
+            attr_key=attr_key,
+            attr_value=attr_value,
+            sort=sort,
+            page=page,
+            limit=limit,
+        )
 
     async def get_product_details(self, slug: str) -> ProductEntity:
         product = await self.repo.get_product_by_slug(slug)

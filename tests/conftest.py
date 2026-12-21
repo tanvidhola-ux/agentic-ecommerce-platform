@@ -7,6 +7,8 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.core.database import Base, get_db_session
+from app.core.dependencies import get_current_user
+from app.auth.entities import UserEntity
 
 # 1. Ephemeral In-Memory SQLite Database for Testing
 # ':memory:' means the database lives purely in RAM and vanishes when tests end!
@@ -52,3 +54,31 @@ async def client(db_session):
         yield ac
         
     app.dependency_overrides.clear()
+
+
+@pytest_asyncio.fixture(scope="function")
+async def admin_client(client):
+    async def override_get_current_user():
+        return UserEntity(
+            email="admin@test.com",
+            hashed_password="",
+            is_admin=True,
+        )
+
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    yield client
+    app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest_asyncio.fixture(scope="function")
+async def user_client(client):
+    async def override_get_current_user():
+        return UserEntity(
+            email="user@test.com",
+            hashed_password="",
+            id=1,
+        )
+
+    app.dependency_overrides[get_current_user] = override_get_current_user
+    yield client
+    app.dependency_overrides.pop(get_current_user, None)

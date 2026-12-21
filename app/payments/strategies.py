@@ -1,12 +1,13 @@
 # app/payments/strategies.py
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 from app.payments.factory import AbstractPaymentGateway, PaymentGatewayFactory, PaymentResult
 
 
 @PaymentGatewayFactory.register("cash on delivery")
 @PaymentGatewayFactory.register("cod")
 class CashOnDeliveryGateway(AbstractPaymentGateway):
-    async def charge(self, amount: float) -> PaymentResult:
+    async def charge(self, amount: Decimal) -> PaymentResult:
         return PaymentResult(
             success=True,
             transaction_id=f"COD-{str(uuid.uuid4())[:8].upper()}",
@@ -14,7 +15,7 @@ class CashOnDeliveryGateway(AbstractPaymentGateway):
             message=f"Cash on Delivery scheduled for ₹{amount}."
         )
 
-    async def refund(self, transaction_id: str, amount: float) -> PaymentResult:
+    async def refund(self, transaction_id: str, amount: Decimal) -> PaymentResult:
         return PaymentResult(
             success=True,
             transaction_id=transaction_id,
@@ -25,8 +26,10 @@ class CashOnDeliveryGateway(AbstractPaymentGateway):
 
 @PaymentGatewayFactory.register("stripe")
 class StripeGateway(AbstractPaymentGateway):
-    async def charge(self, amount: float) -> PaymentResult:
-        amount_in_cents = int(amount * 100)  # Adapter: Stripe expects smallest currency unit
+    async def charge(self, amount: Decimal) -> PaymentResult:
+        amount_in_cents = int(
+            (Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
         tx_id = f"ch_stripe_{str(uuid.uuid4())[:8]}"
         return PaymentResult(
             success=True,
@@ -35,7 +38,7 @@ class StripeGateway(AbstractPaymentGateway):
             message=f"Stripe charged {amount_in_cents} cents/paise."
         )
 
-    async def refund(self, transaction_id: str, amount: float) -> PaymentResult:
+    async def refund(self, transaction_id: str, amount: Decimal) -> PaymentResult:
         return PaymentResult(
             success=True,
             transaction_id=f"re_stripe_{str(uuid.uuid4())[:8]}",
@@ -46,8 +49,10 @@ class StripeGateway(AbstractPaymentGateway):
 
 @PaymentGatewayFactory.register("razorpay")
 class RazorpayGateway(AbstractPaymentGateway):
-    async def charge(self, amount: float) -> PaymentResult:
-        amount_in_paise = int(amount * 100)  # Adapter: Razorpay expects paise
+    async def charge(self, amount: Decimal) -> PaymentResult:
+        amount_in_paise = int(
+            (Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
         tx_id = f"pay_rzp_{str(uuid.uuid4())[:8]}"
         return PaymentResult(
             success=True,
@@ -56,7 +61,7 @@ class RazorpayGateway(AbstractPaymentGateway):
             message=f"Razorpay captured {amount_in_paise} paise."
         )
 
-    async def refund(self, transaction_id: str, amount: float) -> PaymentResult:
+    async def refund(self, transaction_id: str, amount: Decimal) -> PaymentResult:
         return PaymentResult(
             success=True,
             transaction_id=f"rfnd_rzp_{str(uuid.uuid4())[:8]}",

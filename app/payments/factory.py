@@ -2,6 +2,7 @@
 from typing import Dict, Type
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from decimal import Decimal
 
 
 @dataclass
@@ -14,11 +15,11 @@ class PaymentResult:
 
 class AbstractPaymentGateway(ABC):
     @abstractmethod
-    async def charge(self, amount: float) -> PaymentResult:
+    async def charge(self, amount: Decimal) -> PaymentResult:
         pass
 
     @abstractmethod
-    async def refund(self, transaction_id: str, amount: float) -> PaymentResult:
+    async def refund(self, transaction_id: str, amount: Decimal) -> PaymentResult:
         pass
 
 

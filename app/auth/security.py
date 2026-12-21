@@ -3,12 +3,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from passlib.context import CryptContext
 from jose import jwt, JWTError
-from fastapi.security import OAuth2PasswordBearer
-
+import uuid
 from app.core.config import settings
-
-# This tells FastAPI: "We use OAuth2 Bearer tokens. The endpoint to get the token is /api/v1/auth/login"
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 
 # 1. Initialize our password hashing context
@@ -47,16 +43,33 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return encoded_jwt
 
 def verify_access_token(token: str) -> Optional[dict]:
-    """
-    Verifies and decodes an incoming JWT token.
-    Returns the decoded dictionary payload if valid, or None if invalid/expired.
-    """
     try:
-        # Decodes and automatically checks expiration ("exp")
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
+        # Reject refresh tokens used as access tokens!
+        if payload.get("type") != "access" or not payload.get("sub"):
             return None
         return payload
     except JWTError:
         return None
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(minutes=10))
+    to_encode.update({
+        "exp": int(expire.timestamp()),
+        "type": "access",
+        "jti": str(uuid.uuid4()),  # Unique Token ID!
+    })
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+def create_refresh_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
+    to_encode = data.copy()
+    expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=7))
+    to_encode.update({
+        "exp": int(expire.timestamp()),
+        "type": "refresh",
+        "jti": str(uuid.uuid4()),  # Guarantees every refresh token is unique even in the same second!
+    })
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+

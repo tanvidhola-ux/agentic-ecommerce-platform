@@ -1,10 +1,11 @@
 # app/orders/service.py
 import uuid
+from decimal import Decimal, ROUND_HALF_UP
 from typing import List, Optional
 from fastapi import HTTPException, status
 
 from app.orders.repository import AbstractOrderRepository
-from app.orders.entities import CartEntity, OrderEntity
+from app.orders.entities import CartEntity, OrderEntity, quantize_money
 from app.catalog.repository import AbstractCatalogRepository
 from app.orders.states import OrderStateFactory
 from app.discounts.service import DiscountService
@@ -68,7 +69,13 @@ class OrderService:
         address_id: int,
         payment_method: str,
         coupon_code: Optional[str] = None,
+        idempotency_key: Optional[str] = None,
     ) -> OrderEntity:
+        if idempotency_key:
+            existing = await self.repo.get_order_by_idempotency_key(idempotency_key, user_id)
+            if existing:
+                return existing
+
         # 1. Load cart & verify not empty
         cart = await self.repo.get_or_create_cart(user_id)
         if not cart.items:
@@ -91,7 +98,12 @@ class OrderService:
         discount_amt, applied_discount = await self.discount_service.calculate_best_or_selected_discount(
             cart.grand_total, coupon_code
         )
-        final_total = max(0.0, round(cart.grand_total - discount_amt, 2))
+        discount_amt = Decimal(str(discount_amt)).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        final_total = max(
+            Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)
+        )
 
         # 5. Charge Payment via Factory + Strategy
         try:
@@ -112,6 +124,7 @@ class OrderService:
             payment_method=payment_method,
             payment_status=payment_result.status,
             total_price=final_total,
+            idempotency_key=idempotency_key,
         )
         if applied_discount:
             await self.discount_service.repo.increment_usage(applied_discount.id)
@@ -170,3 +183,31 @@ class OrderService:
             },
         )
         return updated_order
+
+    async def advance_order_status(self, tracking_id: str, new_status: str) -> OrderEntity:
+        order = await self.repo.get_order_by_tracking_id_admin(tracking_id)
+        if not order:
+            raise HTTPException(status_code=404, detail="Order not found.")
+        try:
+            state = OrderStateFactory.get_state(order.order_status)
+            state.validate_transition(new_status)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        return await self.repo.update_order_status(order.id, new_status)
+
+    async def preview_checkout(self, user_id: int, coupon_code: Optional[str] = None) -> dict:
+        cart = await self.repo.get_or_create_cart(user_id)
+        if not cart.items:
+            raise HTTPException(status_code=400, detail="Your shopping cart is empty.")
+        discount_amt, applied = await self.discount_service.calculate_best_or_selected_discount(
+            cart.grand_total, coupon_code
+        )
+        discount_amt = quantize_money(discount_amt)
+        return {
+            "subtotal": cart.grand_total,
+            "discount_code": applied.code if applied else None,
+            "discount_amount": discount_amt,
+            "final_total": max(Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)),
+            "items_count": sum(i.quantity for i in cart.items),
+        }
+

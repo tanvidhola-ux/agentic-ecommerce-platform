@@ -11,6 +11,7 @@ from app.auth.security import (
     hash_password,
     verify_password,
     create_access_token,
+    create_refresh_token,
     verify_access_token,
 )
 
@@ -37,12 +38,17 @@ class AuthService:
                 detail="Incorrect email or password",
                 headers={"WWW-Authenticate": "Bearer"},
             )
+        if not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is disabled.",
+            )
         access_token = create_access_token(
             data={"sub": user.email}, expires_delta=timedelta(minutes=10)
         )
         refresh_expires = timedelta(days=7)
-        refresh_token = create_access_token(
-            data={"sub": user.email, "type": "refresh"}, expires_delta=refresh_expires
+        refresh_token = create_refresh_token(
+            data={"sub": user.email}, expires_delta=refresh_expires
         )
         await self.repo.save_refresh_token(
             user.id, _hash_token(refresh_token),
@@ -72,8 +78,11 @@ class AuthService:
                 headers={"WWW-Authenticate": "Bearer"},
             )
         user = await self.repo.get_user_by_email(payload.get("sub"))
-        if not user:
-            raise HTTPException(status_code=404, detail="User not found.")
+        if not user or not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Account is disabled.",
+            )
         return user
 
     async def add_address(self, user_id: int, data: AddressCreate) -> AddressEntity:
@@ -91,4 +100,7 @@ class AuthService:
         if not refresh_token:
             return None
         return await self.repo.revoke_refresh_token(_hash_token(refresh_token))
+
+    async def logout_all_devices(self, user_id: int) -> None:
+        await self.repo.revoke_all_user_tokens(user_id)
 

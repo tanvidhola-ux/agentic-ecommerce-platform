@@ -1,5 +1,6 @@
 # app/discounts/service.py
 from typing import List, Optional, Tuple
+from decimal import Decimal
 from fastapi import HTTPException, status
 
 from app.discounts.repository import AbstractDiscountRepository
@@ -35,8 +36,8 @@ class DiscountService:
         return await self.repo.list_active_discounts()
 
     async def calculate_best_or_selected_discount(
-        self, order_total: float, coupon_code: Optional[str] = None
-    ) -> Tuple[float, Optional[DiscountEntity]]:
+        self, order_total: Decimal, coupon_code: Optional[str] = None
+    ) -> Tuple[Decimal, Optional[DiscountEntity]]:
         """
         Returns (discount_amount, applied_discount_entity).
         - If coupon_code is provided: validates and applies that specific coupon.
@@ -55,7 +56,7 @@ class DiscountService:
 
         # Auto-pick the best applicable discount!
         active_discounts = await self.repo.list_active_discounts()
-        best_amount = 0.0
+        best_amount = Decimal("0.00")
         best_discount = None
 
         for discount in active_discounts:
