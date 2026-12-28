@@ -64,7 +64,7 @@ class AbstractCatalogRepository(ABC):
         attr_value: Optional[str] = None,
         sort: Optional[str] = None,
         page: int = 1,
-        limit: int = 10,
+        limit: Optional[int] = 10,
     ) -> List[ProductEntity]:
         pass
 
@@ -188,7 +188,7 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
         attr_value: Optional[str] = None,
         sort: Optional[str] = None,
         page: int = 1,
-        limit: int = 10,
+        limit: Optional[int] = 10,
     ) -> List[ProductEntity]:
         query = select(Product)
         if category_slug:
@@ -224,6 +224,9 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
                 and str(entity.attributes.get(attr_key, "")).lower() == attr_value.lower()
             ]
 
+        # Internal semantic retrieval needs all SQL-filtered candidates.
+        if limit is None:
+            return entities
         start = (page - 1) * limit
         return entities[start : start + limit]
 

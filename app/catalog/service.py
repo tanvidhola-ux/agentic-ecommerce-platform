@@ -95,6 +95,8 @@ class CatalogService:
                 detail=f"Product with ID {product_id} not found.",
             )
 
+        await event_bus.publish("product_deleted", {"id": product_id})
+
     async def list_products(
         self,
         category_slug: Optional[str] = None,
@@ -107,7 +109,7 @@ class CatalogService:
         attr_value: Optional[str] = None,
         sort: Optional[str] = None,
         page: int = 1,
-        limit: int = 10,
+        limit: Optional[int] = 10,
     ) -> List[ProductEntity]:
         return await self.repo.list_products(
             category_slug=category_slug,

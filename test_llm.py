@@ -1,20 +1,25 @@
-# test_llm.py
+"""Manual Ollama smoke test, not an automatically executed pytest test."""
 import httpx
+from app.core.config import settings
 
-OLLAMA_URL = "http://localhost:11434/api/chat"
 
-payload = {
-    "model": "qwen2.5:7b",
-    "messages": [
-        {"role": "system", "content": "You are a helpful e-commerce shopping assistant."},
-        {"role": "user", "content": "I want something to keep my coffee hot for 8 hours."}
-    ],
-    "stream": False,
-    "options": {
-        "temperature": 0.3
-    }
-}
+def main():
+    response = httpx.post(
+        settings.OLLAMA_URL.rstrip("/") + "/api/chat",
+        json={
+            "model": settings.OLLAMA_MODEL,
+            "messages": [
+                {"role": "system", "content": "You are a helpful shopping assistant."},
+                {"role": "user", "content": "I want something to keep coffee hot."},
+            ],
+            "stream": False,
+            "options": {"temperature": 0.3},
+        },
+        timeout=300.0,
+    )
+    response.raise_for_status()
+    print(response.json()["message"]["content"])
 
-response = httpx.post(OLLAMA_URL, json=payload, timeout=300.0)
-data = response.json()
-print("🤖 AI Reply:\n", data["message"]["content"])
+
+if __name__ == "__main__":
+    main()

@@ -16,3 +16,8 @@ __pycache__/
 # OS metadata
 .DS_Store
 Thumbs.db
+
+# Generated vector index and test caches
+qdrant_data/
+qdrant_data_v2/
+.pytest_cache/

@@ -15,6 +15,13 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "Agentic E-commerce Platform"
     API_V1_STR: str = "/api/v1"
     COOKIE_SECURE: bool = False
+
+    EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    QDRANT_COLLECTION: str = "ecommerce_products_v2"
+    QDRANT_PATH: str = str(BASE_DIR / "qdrant_data_v2")
+    QDRANT_URL: str = ""
+    OLLAMA_URL: str = "http://localhost:11434"
+    OLLAMA_MODEL: str = "qwen2.5:7b"
     
     # 2. Programmatically generate the absolute SQLite URL using .as_posix() (for Windows slash safety)
     DATABASE_URL: str = os.getenv(

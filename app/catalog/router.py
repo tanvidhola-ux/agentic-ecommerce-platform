@@ -1,7 +1,10 @@
 # app/catalog/router.py
-from fastapi import APIRouter, Depends, status
+import logging
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import ValidationError
 from typing import List, Optional
-from app.ai.semantic_search import semantic_search_products
+from app.ai.schemas import SemanticSearchHit, SemanticSearchRequest
+from app.ai.service import SemanticSearchService
 from app.catalog.schemas import (
     CategoryCreate, CategoryOut, CategoryDetailOut,
     ProductCreate, ProductOut, ProductDetailOut, ProductUpdate
@@ -94,10 +97,29 @@ async def get_product_details(
 ):
     return await service.get_product_details(slug)
 
-@router.get("/semantic-search")
+@router.get("/semantic-search", response_model=List[SemanticSearchHit])
 async def semantic_search(
-    q: str,
-    max_price: Optional[float] = None,
-    limit: int = 5,
+    q: str = Query(..., min_length=1, max_length=1000),
+    max_price: Optional[float] = Query(None, gt=0),
+    min_price: Optional[float] = Query(None, ge=0),
+    limit: int = Query(5, ge=1, le=50),
+    brand: Optional[str] = None,
+    category_slug: Optional[str] = None,
+    in_stock_only: bool = True,
+    min_score: Optional[float] = Query(None, ge=-1, le=1),
+    service: CatalogService = Depends(get_catalog_service),
 ):
-    return semantic_search_products(query=q, max_price=max_price, limit=limit)
+    try:
+        request = SemanticSearchRequest(
+            query=q, max_price=max_price, min_price=min_price, limit=limit,
+            brand=brand, category_slug=category_slug, in_stock_only=in_stock_only,
+            min_score=min_score,
+        )
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_context=False, include_url=False)) from exc
+
+    try:
+        return await SemanticSearchService(service).search(request)
+    except Exception:
+        logging.getLogger(__name__).exception("Semantic search failed")
+        raise HTTPException(status_code=503, detail="Semantic search unavailable. Check the index.")
