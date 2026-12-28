@@ -5,6 +5,7 @@ from fastapi import HTTPException, status
 from app.catalog.repository import AbstractCatalogRepository
 from app.catalog.entities import CategoryEntity, ProductEntity
 from app.catalog.schemas import CategoryCreate, ProductCreate, ProductUpdate
+from app.core.events import event_bus
 
 
 class CatalogService:
@@ -60,12 +61,25 @@ class CatalogService:
             attributes=product_data.attributes,
             category_id=product_data.category_id
         )
-        return await self.repo.create_product(entity)
+        product = await self.repo.create_product(entity)
+        await event_bus.publish("product_upserted", {
+            "id": product.id, "name": product.name, "slug": product.slug,
+            "description": product.description, "price": product.price,
+            "stock": product.stock, "brand": product.brand, "attributes": product.attributes,
+        })
+        return product
+        
 
     async def update_product(self, product_id: int, data: ProductUpdate) -> ProductEntity:
         product = await self.repo.update_product(
             product_id, data.model_dump(exclude_unset=True)
         )
+        if product:
+            await event_bus.publish("product_upserted", {
+                "id": product.id, "name": product.name, "slug": product.slug,
+                "description": product.description, "price": product.price,
+                "stock": product.stock, "brand": product.brand, "attributes": product.attributes,
+            })
         if not product:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

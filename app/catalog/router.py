@@ -1,6 +1,7 @@
 # app/catalog/router.py
 from fastapi import APIRouter, Depends, status
 from typing import List, Optional
+from app.ai.semantic_search import semantic_search_products
 from app.catalog.schemas import (
     CategoryCreate, CategoryOut, CategoryDetailOut,
     ProductCreate, ProductOut, ProductDetailOut, ProductUpdate
@@ -92,3 +93,11 @@ async def get_product_details(
     service: CatalogService = Depends(get_catalog_service)
 ):
     return await service.get_product_details(slug)
+
+@router.get("/semantic-search")
+async def semantic_search(
+    q: str,
+    max_price: Optional[float] = None,
+    limit: int = 5,
+):
+    return semantic_search_products(query=q, max_price=max_price, limit=limit)

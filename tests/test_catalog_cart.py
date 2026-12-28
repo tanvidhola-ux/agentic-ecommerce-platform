@@ -4,6 +4,7 @@ import hashlib
 import json
 import pytest
 from decimal import Decimal
+from unittest.mock import AsyncMock
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -269,6 +270,56 @@ async def test_admin_can_partially_update_product(admin_client):
     assert response.json()["stock"] == 7
     assert response.json()["brand"] == "Original brand"
     assert response.json()["name"] == "Update target"
+
+
+@pytest.mark.asyncio
+async def test_product_create_and_update_publish_saved_values(admin_client, monkeypatch):
+    publish = AsyncMock()
+    monkeypatch.setattr("app.catalog.service.event_bus.publish", publish)
+    category = await admin_client.post(
+        "/api/v1/catalog/categories",
+        json={"name": "Events", "slug": "events"},
+    )
+    created = await admin_client.post(
+        "/api/v1/catalog/products",
+        json={
+            "name": "Event product",
+            "slug": "event-product",
+            "description": "Original description",
+            "brand": "Example",
+            "price": 12.5,
+            "stock": 2,
+            "attributes": {"color": "blue"},
+            "category_id": category.json()["id"],
+        },
+    )
+    assert created.status_code == 201
+    payload = {
+        "id": created.json()["id"],
+        "name": "Event product",
+        "slug": "event-product",
+        "description": "Original description",
+        "price": Decimal("12.50"),
+        "stock": 2,
+        "brand": "Example",
+        "attributes": {"color": "blue"},
+    }
+    publish.assert_awaited_once_with("product_upserted", payload)
+
+    publish.reset_mock()
+    updated = await admin_client.put(
+        f"/api/v1/catalog/products/{payload['id']}",
+        json={"stock": 7, "attributes": {"color": "green"}},
+    )
+    assert updated.status_code == 200
+    publish.assert_awaited_once_with(
+        "product_upserted", {**payload, "stock": 7, "attributes": {"color": "green"}}
+    )
+
+    publish.reset_mock()
+    missing = await admin_client.put("/api/v1/catalog/products/-1", json={"stock": 1})
+    assert missing.status_code == 404
+    publish.assert_not_awaited()
 
 
 @pytest.mark.asyncio
