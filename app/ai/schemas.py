@@ -29,3 +29,8 @@ class SemanticSearchHit(ProductOut):
 class ChatRequest(BaseModel):
     model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
     message: str = Field(min_length=1, max_length=8000)
+
+class HybridSearchHit(ProductOut):
+    rrf_score: float
+    semantic_rank: int | None = None
+    keyword_rank: int | None = None

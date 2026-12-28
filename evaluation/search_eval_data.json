@@ -1,0 +1,36 @@
+[
+  {
+    "query": "RTX 4050 laptop",
+    "filters": {
+      "max_price": 80000
+    },
+    "relevant_products": {
+      "5": 3
+    }
+  },
+  {
+    "query": "Laptop with Apple M3 processor",
+    "filters": {},
+    "relevant_products": {
+      "2": 3
+    }
+  },
+  {
+    "query": "Affordable laptop for everyday office work",
+    "filters": {
+      "max_price": 60000
+    },
+    "relevant_products": {
+      "6": 3,
+      "4": 3
+    }
+  },
+  {
+    "query": "Laptop with NVIDIA GPU for machine learning",
+    "filters": {},
+    "relevant_products": {
+      "3": 3,
+      "5": 3
+    }
+  }
+]

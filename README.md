@@ -187,6 +187,77 @@ Uses ephemeral `:memory:` SQLite + FastAPI `dependency_overrides` for fast, isol
 
 ---
 
+## AI Retrieval System
+
+The platform implements a read-only product retrieval
+pipeline combining semantic and lexical search.
+
+### Components
+
+| Component | Technology |
+|---|---|
+| Embedding model | all-MiniLM-L6-v2 |
+| Vector database | Qdrant |
+| Vector similarity | Cosine similarity |
+| Keyword retrieval | BM25 |
+| Rank fusion | Reciprocal Rank Fusion (RRF) |
+| Metadata filtering | SQL database |
+| Evaluation | Custom Python metrics |
+
+### Retrieval Architecture
+
+Customer Query
+    |
+    v
+SQL Metadata Filtering
+    |
+    +---- Semantic Search (Qdrant)
+    |
+    +---- Keyword Search (BM25)
+    |
+    v
+Reciprocal Rank Fusion
+    |
+    v
+Ranked Products
+
+### Search Endpoints
+
+- GET /api/v1/catalog/semantic-search
+- GET /api/v1/catalog/hybrid-search
+
+### Retrieval Evaluation
+
+Run the evaluator against a running backend with
+the indexed development catalog:
+
+    python -m evaluation.evaluate_search
+
+Initial benchmark results (4 manually labeled queries):
+
+| Metric | Semantic | BM25 | Hybrid |
+|---|---:|---:|---:|
+| Precision@5 | 0.30 | 0.30 | 0.30 |
+| Recall@5 | 1.00 | 1.00 | 1.00 |
+| MRR@5 | 1.00 | 1.00 | 1.00 |
+| NDCG@5 | 1.00 | 1.00 | 1.00 |
+| Hit Rate@5 | 1.00 | 1.00 | 1.00 |
+
+These preliminary results do not demonstrate the
+superiority of any retrieval method. A larger and
+more diverse evaluation dataset is required.
+
+### Current Limitations
+
+- Local Qdrant mode is used for prototyping.
+- BM25 corpus is rebuilt for each search request.
+- Product attribute filtering remains limited.
+- Keyword tokenization is currently ASCII-based.
+- Cross-encoder reranking is not implemented.
+- LLM-grounded RAG and agentic tool calling are
+  planned for subsequent milestones.
+
+
 ## 🗺️ Next Phases (Agentic AI Roadmap)
 * **Phase 7–10:** Modern LLM Fundamentals (RTX 5070 local models), Semantic Product Search (Vector DB), and RAG over product specs/FAQs.
 * **Phase 11–16:** Autonomous Shopping Agents from scratch, LangGraph, Model Context Protocol (MCP) tool servers, Multi-Agent orchestration, and Evaluation/Guardrails.

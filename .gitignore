@@ -21,3 +21,16 @@ Thumbs.db
 qdrant_data/
 qdrant_data_v2/
 .pytest_cache/
+# Local configurations
+/.vscode/
+/env.txt
+
+# Temporary development artifacts
+/semantic-search-fixes.patch
+/experiments/
+
+# Additional testing caches
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/

@@ -12,6 +12,8 @@ from app.catalog.schemas import (
 from app.catalog.service import CatalogService
 from app.auth.entities import UserEntity
 from app.core.dependencies import get_catalog_service, require_admin
+from app.ai.hybrid_search import HybridSearchService
+from app.ai.schemas import HybridSearchHit
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])
 
@@ -123,3 +125,51 @@ async def semantic_search(
     except Exception:
         logging.getLogger(__name__).exception("Semantic search failed")
         raise HTTPException(status_code=503, detail="Semantic search unavailable. Check the index.")
+
+@router.get(
+    "/hybrid-search",
+    response_model=list[HybridSearchHit]
+)
+async def hybrid_search(
+    q: str = Query(..., min_length=1, max_length=1000),
+    max_price: float | None = Query(None, gt=0),
+    min_price: float | None = Query(None, ge=0),
+    category_slug: str | None = None,
+    brand: str | None = None,
+    in_stock_only: bool = True,
+    limit: int = Query(5, ge=1, le=50),
+    service: CatalogService = Depends(get_catalog_service)
+):
+
+    try:
+        request = SemanticSearchRequest(
+            query=q,
+            category_slug=category_slug,
+            brand=brand,
+            min_price=min_price,
+            max_price=max_price,
+            in_stock_only=in_stock_only,
+            limit=limit
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(
+                include_context=False,
+                include_url=False
+            )
+        ) from exc
+
+    hybrid_service = HybridSearchService(service)
+
+    try:
+        return await hybrid_service.search(request)
+
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "Hybrid search failed"
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Hybrid search unavailable"
+        )
