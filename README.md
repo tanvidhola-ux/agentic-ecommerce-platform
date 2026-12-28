@@ -58,6 +58,7 @@ ecommerce-platform/
 │   │   ├── database.py           # Async SQLAlchemy engine & session factory
 │   │   ├── dependencies.py       # Single Composition Root (DI wiring)
 │   │   └── events.py             # Singleton Observer / Pub-Sub EventBus
+│   ├── ai/                       # semantic index, retrieval service, schemas, local chat
 │   ├── auth/                     # entities, models, schemas, security, repository, service, router
 │   ├── catalog/                  # entities, models, schemas, repository, service, router
 │   ├── discounts/                # entities, models, schemas, factory, strategies, repository, service, router
@@ -96,6 +97,86 @@ uvicorn app.main:app --reload
 
 ---
 
+## Semantic product search (read-only)
+
+This feature ranks catalog products by semantic similarity using a pretrained
+Sentence Transformer, while SQL remains authoritative for price, availability,
+and inventory. No generative LLM is required for this search.
+
+### Build the index and run
+
+Install the dependencies from `requirements.txt` and run migrations first.
+With the API server **stopped**:
+
+```bash
+# Optional: populate a local development catalog
+python seeds_products.py
+
+# Build or reconcile the derived vector index
+python -m scripts.reindex_products
+
+# Start one local API process
+uvicorn app.main:app --reload
+```
+
+The first indexing run downloads the pretrained model if it is not cached.
+The new collection `ecommerce_products_v2` is stored in the ignored
+`qdrant_data_v2/` directory by default; the old index is not used. Back up
+any pre-existing local `qdrant_data/` before checking out changes that
+untrack its generated metadata. Product data in SQL is not deleted or migrated.
+Reindexing is repeatable and removes orphan points.
+
+### Search API
+
+```bash
+curl -G http://localhost:8000/api/v1/catalog/semantic-search \
+    --data-urlencode 'q=something to keep my coffee hot' \
+    --data-urlencode 'limit=5' \
+    --data-urlencode 'max_price=2000'
+```
+
+Optional filters: `brand`, `category_slug`, `min_price`, `max_price`,
+`in_stock_only` (defaults to true), and `min_score` (-1 to 1).
+The API returns the live product fields plus a cosine relevance score, not a
+calibrated probability of relevance. Disabled products are excluded.
+Set explicit budget filters; free-text price extraction is not implemented yet.
+
+### Configuration and limitations
+
+| Environment variable | Default |
+| --- | --- |
+| EMBEDDING_MODEL | sentence-transformers/all-MiniLM-L6-v2 |
+| QDRANT_COLLECTION | ecommerce_products_v2 |
+| QDRANT_PATH | project-root/qdrant_data_v2 |
+| QDRANT_URL | empty (local disk mode) |
+| OLLAMA_URL | http://localhost:11434 |
+| OLLAMA_MODEL | qwen2.5:7b |
+
+Use the same embedding model for query and product embeddings. Switching models
+requires reindexing; use a new collection when changing vector dimensions.
+The vector index stores product IDs, content hashes and model identifiers, not
+authoritative prices or stock. SQL filters the eligible products before vector
+ranking; this small-catalog implementation materializes eligible products in
+memory. Larger catalogs need an optimized candidate strategy.
+
+Product create/update/delete events attempt to synchronize the search index.
+Only semantic-content changes trigger re-embedding. Synchronization is
+best-effort (not a durable queue); if indexing fails or data is written outside
+the catalog service, rerun the reindex command. A future transactional outbox
+or worker should provide retries and durable synchronization.
+
+Local disk Qdrant is intended for a single process. Do not run a separate
+indexer against the same local directory while the API holds it open. Configure
+a separate Qdrant server via `QDRANT_URL` for multi-process deployments.
+The local mode is an initial retrieval prototype, not a benchmark of a
+production HNSW index.
+
+`POST /api/v1/ai/chat` remains a separate authenticated Ollama experiment.
+It is not yet grounded in retrieved catalog results. Next: retrieval evaluation,
+hybrid retrieval, reranking, and then RAG and tool calling.
+
+---
+
 ## 🧪 Automated Testing
 
 ```powershell
@@ -105,6 +186,77 @@ pytest -v
 Uses ephemeral `:memory:` SQLite + FastAPI `dependency_overrides` for fast, isolated integration tests.
 
 ---
+
+## AI Retrieval System
+
+The platform implements a read-only product retrieval
+pipeline combining semantic and lexical search.
+
+### Components
+
+| Component | Technology |
+|---|---|
+| Embedding model | all-MiniLM-L6-v2 |
+| Vector database | Qdrant |
+| Vector similarity | Cosine similarity |
+| Keyword retrieval | BM25 |
+| Rank fusion | Reciprocal Rank Fusion (RRF) |
+| Metadata filtering | SQL database |
+| Evaluation | Custom Python metrics |
+
+### Retrieval Architecture
+
+Customer Query
+    |
+    v
+SQL Metadata Filtering
+    |
+    +---- Semantic Search (Qdrant)
+    |
+    +---- Keyword Search (BM25)
+    |
+    v
+Reciprocal Rank Fusion
+    |
+    v
+Ranked Products
+
+### Search Endpoints
+
+- GET /api/v1/catalog/semantic-search
+- GET /api/v1/catalog/hybrid-search
+
+### Retrieval Evaluation
+
+Run the evaluator against a running backend with
+the indexed development catalog:
+
+    python -m evaluation.evaluate_search
+
+Initial benchmark results (4 manually labeled queries):
+
+| Metric | Semantic | BM25 | Hybrid |
+|---|---:|---:|---:|
+| Precision@5 | 0.30 | 0.30 | 0.30 |
+| Recall@5 | 1.00 | 1.00 | 1.00 |
+| MRR@5 | 1.00 | 1.00 | 1.00 |
+| NDCG@5 | 1.00 | 1.00 | 1.00 |
+| Hit Rate@5 | 1.00 | 1.00 | 1.00 |
+
+These preliminary results do not demonstrate the
+superiority of any retrieval method. A larger and
+more diverse evaluation dataset is required.
+
+### Current Limitations
+
+- Local Qdrant mode is used for prototyping.
+- BM25 corpus is rebuilt for each search request.
+- Product attribute filtering remains limited.
+- Keyword tokenization is currently ASCII-based.
+- Cross-encoder reranking is not implemented.
+- LLM-grounded RAG and agentic tool calling are
+  planned for subsequent milestones.
+
 
 ## 🗺️ Next Phases (Agentic AI Roadmap)
 * **Phase 7–10:** Modern LLM Fundamentals (RTX 5070 local models), Semantic Product Search (Vector DB), and RAG over product specs/FAQs.

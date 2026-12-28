@@ -1,32 +1,44 @@
-# app/ai/router.py
-from fastapi import APIRouter, Depends
-from pydantic import BaseModel
+"""Read-only retrieval and standalone (not yet RAG-grounded) chat."""
+import logging
 import httpx
+from fastapi import APIRouter, Depends, HTTPException
+from app.ai.schemas import ChatRequest
+from app.core.config import settings
 from app.core.dependencies import get_current_user
 from app.auth.entities import UserEntity
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ai", tags=["AI Shopping Assistant"])
 
-class ChatRequest(BaseModel):
-    message: str
 
 @router.post("/chat")
 async def ai_chat(
     req: ChatRequest,
     user: UserEntity = Depends(get_current_user),
 ):
-    # Right now calls local Ollama directly; in Phases 10–13 we upgrade this to RAG + LangGraph + MCP!
-    async with httpx.AsyncClient() as client:
-        res = await client.post(
-            "http://localhost:11434/api/chat",
-            json={
-                "model": "qwen2.5:7b",
-                "messages": [
-                    {"role": "system", "content": f"You are helping customer {user.email}."},
-                    {"role": "user", "content": req.message},
-                ],
-                "stream": False,
-            },
-            timeout=60.0,
-        )
-    return {"reply": res.json()["message"]["content"]}
+    # Chat remains a separate LLM experiment until RAG is implemented.
+    try:
+        async with httpx.AsyncClient() as client:
+            res = await client.post(
+                settings.OLLAMA_URL.rstrip("/") + "/api/chat",
+                json={
+                    "model": settings.OLLAMA_MODEL,
+                    "messages": [
+                        {"role": "system", "content": (
+                            "You are a shopping assistant. You do not have live catalog access "
+                            "in this chat. Do not invent catalog products, prices or stock."
+                        )},
+                        {"role": "user", "content": req.message},
+                    ],
+                    "stream": False,
+                },
+                timeout=60.0,
+            )
+            res.raise_for_status()
+            reply = res.json()["message"]["content"]
+            if not isinstance(reply, str):
+                raise ValueError("Invalid model response")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        logger.exception("Local chat model unavailable")
+        raise HTTPException(status_code=503, detail="Chat model is unavailable.")
+    return {"reply": reply}

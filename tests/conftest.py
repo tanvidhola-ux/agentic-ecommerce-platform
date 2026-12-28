@@ -82,3 +82,40 @@ async def user_client(client):
     app.dependency_overrides[get_current_user] = override_get_current_user
     yield client
     app.dependency_overrides.pop(get_current_user, None)
+
+
+class FakeEmbeddingModel:
+    """Deterministic model for tests; no model files, network or GPU required."""
+    calls = 0
+
+    def get_sentence_embedding_dimension(self):
+        return 3
+
+    def encode(self, texts, **kwargs):
+        import numpy as np
+        self.calls += 1
+
+        def encode_one(text):
+            text = text.lower()
+            if any(word in text for word in ("coffee", "flask", "mug")):
+                return [1., 0., 0.]
+            if any(word in text for word in ("laptop", "computer")):
+                return [0., 1., 0.]
+            return [0., 0., 1.]
+
+        if isinstance(texts, str):
+            return np.array(encode_one(texts))
+        return np.array([encode_one(text) for text in texts])
+
+
+@pytest.fixture(autouse=True)
+def test_semantic_index(monkeypatch):
+    """Isolate the real vector store in RAM and inject deterministic embeddings."""
+    from qdrant_client import QdrantClient
+    from app.ai import semantic_search
+
+    client = QdrantClient(":memory:")
+    index = semantic_search.QdrantSemanticIndex(FakeEmbeddingModel(), client)
+    monkeypatch.setattr(semantic_search, "get_index", lambda: index)
+    yield index
+    client.close()
