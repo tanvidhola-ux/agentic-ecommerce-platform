@@ -1,25 +1,9 @@
-from functools import lru_cache
-
+"""Product retrieval followed by cross-encoder ranking."""
 from starlette.concurrency import run_in_threadpool
-
-from app.core.config import settings
-
-from app.ai.hybrid_search import HybridSearchService
-
-from app.ai.schemas import (
-    SemanticSearchRequest,
-    RerankedSearchHit
-)
-
+from app.ai.retrieval.products.hybrid import HybridSearchService
+from app.ai.ranking import reranker
+from app.ai.schemas import SemanticSearchRequest, RerankedSearchHit
 from app.catalog.service import CatalogService
-
-
-@lru_cache(maxsize=1)
-def get_reranker_model():
-
-    from sentence_transformers import CrossEncoder
-
-    return CrossEncoder(settings.RERANKER_MODEL)
 
 
 class RerankedSearchService:
@@ -54,7 +38,7 @@ class RerankedSearchService:
 
     def rerank(self, query, products, limit):
 
-        model = get_reranker_model()
+        model = reranker.get_reranker_model()
 
         pairs = []
 
@@ -89,37 +73,3 @@ class RerankedSearchService:
             for original_rank, (product, score)
             in ranked[:limit]
         ]
-
-def rerank_documents(query, chunks, limit=3):
-
-    if not chunks:
-        return []
-
-    model = get_reranker_model()
-
-    pairs = [
-        (
-            query,
-            chunk["section"] + "\n" + chunk["text"]
-        )
-        for chunk in chunks
-    ]
-
-    scores = model.predict(
-        pairs,
-        batch_size=8
-    )
-
-    ranked = sorted(
-        zip(chunks, scores),
-        key=lambda item: float(item[1]),
-        reverse=True
-    )
-
-    return [
-        {
-            **chunk,
-            "reranker_score": float(score)
-        }
-        for chunk, score in ranked[:limit]
-    ]

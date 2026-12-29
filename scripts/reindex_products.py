@@ -3,7 +3,7 @@ import asyncio
 
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
-from app.ai.semantic_search import get_index
+from app.ai.indexing.product_index import get_index
 from app.catalog.models import Product
 from app.core.database import async_session_factory
 

@@ -112,10 +112,11 @@ class FakeEmbeddingModel:
 def test_semantic_index(monkeypatch):
     """Isolate the real vector store in RAM and inject deterministic embeddings."""
     from qdrant_client import QdrantClient
-    from app.ai import semantic_search
+    from app.ai.indexing import product_index, vector_store
 
     client = QdrantClient(":memory:")
-    index = semantic_search.QdrantSemanticIndex(FakeEmbeddingModel(), client)
-    monkeypatch.setattr(semantic_search, "get_index", lambda: index)
+    index = product_index.QdrantSemanticIndex(FakeEmbeddingModel(), client)
+    monkeypatch.setattr(product_index, "get_index", lambda: index)
+    monkeypatch.setattr(vector_store, "get_vector_resources", lambda: index.resources)
     yield index
     client.close()

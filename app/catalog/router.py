@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
 from typing import List, Optional
 from app.ai.schemas import SemanticSearchHit, SemanticSearchRequest
-from app.ai.service import SemanticSearchService
+from app.ai.retrieval.products.semantic import SemanticSearchService
 from app.catalog.schemas import (
     CategoryCreate, CategoryOut, CategoryDetailOut,
     ProductCreate, ProductOut, ProductDetailOut, ProductUpdate
@@ -12,9 +12,9 @@ from app.catalog.schemas import (
 from app.catalog.service import CatalogService
 from app.auth.entities import UserEntity
 from app.core.dependencies import get_catalog_service, require_admin
-from app.ai.hybrid_search import HybridSearchService
+from app.ai.retrieval.products.hybrid import HybridSearchService
 from app.ai.schemas import HybridSearchHit
-from app.ai.reranker import RerankedSearchService
+from app.ai.retrieval.products.reranked import RerankedSearchService
 from app.ai.schemas import RerankedSearchHit
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])

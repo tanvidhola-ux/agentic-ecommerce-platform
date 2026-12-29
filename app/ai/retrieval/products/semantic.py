@@ -1,5 +1,5 @@
 from starlette.concurrency import run_in_threadpool
-from app.ai import semantic_search
+from app.ai.indexing import product_index
 from app.ai.schemas import SemanticSearchRequest, SemanticSearchHit
 from app.catalog.schemas import ProductOut
 from app.catalog.service import CatalogService
@@ -25,7 +25,7 @@ class SemanticSearchService:
             return []
 
         def rank():
-            index = self.index if self.index is not None else semantic_search.get_index()
+            index = self.index if self.index is not None else product_index.get_index()
             return index.search(
                 request.query, list(by_id), request.limit, request.min_score
             )

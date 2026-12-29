@@ -2,8 +2,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.ai.keyword_search import tokenize, keyword_search
-from app.ai.hybrid_search import reciprocal_rank_fusion
+from app.ai.retrieval.products.keyword import tokenize, keyword_search
+from app.ai.ranking.fusion import reciprocal_rank_fusion
 
 from evaluation.metrics import (
     precision_at_k,

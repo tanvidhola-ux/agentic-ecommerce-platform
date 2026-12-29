@@ -1,6 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.catalog.schemas import ProductOut
-from typing import Literal
+from typing import Annotated, Literal
 
 
 class SemanticSearchRequest(BaseModel):
@@ -74,14 +74,27 @@ class DocumentSource(BaseModel):
     text: str
     score: float
     reranker_score: float | None = None
+    rrf_score: float | None = None
+    retrieval_query: str | None = None
+
+
+RetrievalStrategy = Literal["direct", "decomposition", "multi_query"]
+
+
+class DocumentRetrievalTrace(BaseModel):
+    strategy: RetrievalStrategy
+    search_queries: list[str] = Field(default_factory=list)
+    reason: str
 
 
 class DocumentRAGResponse(BaseModel):
 
     answer: str
     sources: list[DocumentSource]
+    retrieval: DocumentRetrievalTrace
 
 class InformationRequirement(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     topic: Literal[
         "Return Eligibility",
@@ -94,12 +107,21 @@ class InformationRequirement(BaseModel):
         "Other"
     ]
 
-    search_query: str
+    search_query: str = Field(min_length=1, max_length=1000)
 
 
 class QueryDecompositionResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    strategy: RetrievalStrategy = "direct"
 
     requirements: list[InformationRequirement] = Field(
         min_length=1,
         max_length=5
+    )
+
+
+class MultiQueryResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    queries: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(
+        min_length=1, max_length=2
     )

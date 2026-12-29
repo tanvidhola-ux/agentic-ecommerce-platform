@@ -1,20 +1,15 @@
+import hashlib
 from uuid import uuid5, NAMESPACE_URL
 
 from qdrant_client.models import (
-    Distance,
-    VectorParams,
-    PointStruct
+    Distance, VectorParams, PointStruct, PointIdsList,
+    FieldCondition, Filter, MatchValue,
 )
 
 from app.core.config import settings
-from app.ai.semantic_search import get_index
-import hashlib
-from qdrant_client.models import (
-    Distance,
-    VectorParams,
-    PointStruct,
-    PointIdsList
-)
+from app.ai.indexing.embeddings import embedding_dimension
+from app.ai.indexing import vector_store
+
 
 def content_hash(text):
 
@@ -28,24 +23,23 @@ def index_chunks(chunks):
     if not chunks:
         raise ValueError("No document chunks found")
 
-    index = get_index()
+    resources = vector_store.get_vector_resources()
 
-    model = index.model
-    client = index.client
+    model = resources.model
+    client = resources.client
 
     collection = settings.QDRANT_KNOWLEDGE_COLLECTION
 
-    if collection == index.collection:
+    if collection == settings.QDRANT_COLLECTION:
         raise ValueError("Collection names must differ")
 
-    model_name = settings.EMBEDDING_MODEL
+    model_name = resources.model_name
 
-    with index.lock:
+    with resources.lock:
 
-        if hasattr(model, "get_embedding_dimension"):
-            dimension = model.get_embedding_dimension()
-        else:
-            dimension = model.get_sentence_embedding_dimension()
+        dimension = embedding_dimension(model)
+        if dimension is None:
+            raise RuntimeError("Embedding model did not report its dimension")
 
         if not client.collection_exists(collection):
 
@@ -166,14 +160,17 @@ def index_chunks(chunks):
 
 def search_documents(query, limit=3):
 
-    index = get_index()
+    resources = vector_store.get_vector_resources()
 
-    model = index.model
-    client = index.client
+    model = resources.model
+    client = resources.client
 
     collection = settings.QDRANT_KNOWLEDGE_COLLECTION
 
-    with index.lock:
+    if collection == settings.QDRANT_COLLECTION:
+        raise ValueError("Collection names must differ")
+
+    with resources.lock:
 
         if not client.collection_exists(collection):
             raise RuntimeError("Index the knowledge base first")
@@ -186,6 +183,12 @@ def search_documents(query, limit=3):
         results = client.query_points(
             collection_name=collection,
             query=query_vector,
+            query_filter=Filter(must=[
+                FieldCondition(
+                    key="embedding_model",
+                    match=MatchValue(value=resources.model_name),
+                )
+            ]),
             limit=limit,
             with_payload=True
         ).points

@@ -1,8 +1,8 @@
-from collections import defaultdict
 from starlette.concurrency import run_in_threadpool
 
-from app.ai import semantic_search
-from app.ai.keyword_search import keyword_search
+from app.ai.indexing import product_index
+from app.ai.ranking.fusion import reciprocal_rank_fusion
+from app.ai.retrieval.products.keyword import keyword_search
 
 from app.ai.schemas import (
     SemanticSearchRequest,
@@ -12,23 +12,6 @@ from app.ai.schemas import (
 from app.catalog.schemas import ProductOut
 from app.catalog.service import CatalogService
 
-
-def reciprocal_rank_fusion(rankings, k=60):
-
-    scores = defaultdict(float)
-
-    for ranking in rankings:
-
-        for rank, product_id in enumerate(
-            ranking, start=1
-        ):
-            scores[product_id] += 1 / (k + rank)
-
-    return sorted(
-        scores.items(),
-        key=lambda item: item[1],
-        reverse=True
-    )
 
 class HybridSearchService:
 
@@ -65,7 +48,7 @@ class HybridSearchService:
         def retrieve_and_fuse():
 
             # Step 3: Semantic retrieval
-            index = semantic_search.get_index()
+            index = product_index.get_index()
 
             dense_hits = index.search(
                 query=request.query,

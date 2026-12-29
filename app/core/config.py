@@ -1,6 +1,8 @@
 # app/core/config.py
 import os
 from pathlib import Path
+from typing import Literal
+from pydantic import Field
 from pydantic_settings import BaseSettings
 
 # 1. Dynamically locate your project's root folder at runtime
@@ -22,7 +24,12 @@ class Settings(BaseSettings):
     PRODUCT_RAG_USE_RERANKER: bool = False
 
     DOCUMENT_RAG_USE_RERANKER: bool = False
-    DOCUMENT_RAG_USE_DECOMPOSITION: bool = True
+    DOCUMENT_RAG_USE_DECOMPOSITION: bool = True  # auto-mode gate
+    DOCUMENT_RAG_RETRIEVAL_MODE: Literal["auto", "direct", "decomposition", "multi_query"] = "auto"
+    # Optional direct-search fallback. Calibrate on labeled data before setting.
+    DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE: float | None = Field(
+        default=None, ge=-1, le=1, allow_inf_nan=False
+    )
     QDRANT_PATH: str = str(BASE_DIR / "qdrant_data_v2")
     QDRANT_URL: str = ""
     OLLAMA_URL: str = "http://localhost:11434"

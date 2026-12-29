@@ -1,7 +1,7 @@
 import pytest
 from sqlalchemy import update
 
-from app.ai.semantic_search import product_text
+from app.ai.indexing.product_index import product_text
 from app.catalog.models import Product
 
 

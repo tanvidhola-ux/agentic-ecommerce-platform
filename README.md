@@ -58,7 +58,7 @@ ecommerce-platform/
 │   │   ├── database.py           # Async SQLAlchemy engine & session factory
 │   │   ├── dependencies.py       # Single Composition Root (DI wiring)
 │   │   └── events.py             # Singleton Observer / Pub-Sub EventBus
-│   ├── ai/                       # semantic index, retrieval service, schemas, local chat
+│   ├── ai/                       # LLM, indexing, ingestion, query, retrieval, ranking, RAG
 │   ├── auth/                     # entities, models, schemas, security, repository, service, router
 │   ├── catalog/                  # entities, models, schemas, repository, service, router
 │   ├── discounts/                # entities, models, schemas, factory, strategies, repository, service, router
@@ -172,8 +172,8 @@ The local mode is an initial retrieval prototype, not a benchmark of a
 production HNSW index.
 
 `POST /api/v1/ai/chat` remains a separate authenticated Ollama experiment.
-It is not yet grounded in retrieved catalog results. Next: retrieval evaluation,
-hybrid retrieval, reranking, and then RAG and tool calling.
+It is not grounded in retrieved catalog results. Use the separate grounded
+product and document RAG endpoints described below.
 
 ---
 
@@ -253,10 +253,156 @@ more diverse evaluation dataset is required.
 - BM25 corpus is rebuilt for each search request.
 - Product attribute filtering remains limited.
 - Keyword tokenization is currently ASCII-based.
-- Cross-encoder reranking is not implemented.
-- LLM-grounded RAG and agentic tool calling are
-  planned for subsequent milestones.
+- Cross-encoder reranking is available, but its effect on retrieval quality
+  needs evaluation on a larger dataset.
+- Agentic tool calling is a subsequent milestone.
 
+
+## AI Module Architecture
+
+The AI layer is organized by responsibility, while the HTTP API and the SQL
+catalog remain unchanged:
+
+```text
+app/ai/
+  router.py, schemas.py              # HTTP boundary and data contracts
+  llm/
+    client.py, prompts.py           # Ollama adapter and system prompts
+  indexing/
+    embeddings.py, vector_store.py # Lazy shared model, Qdrant client, lock
+    product_index.py               # Product IDs, incremental index operations
+    knowledge_index.py             # Document chunks and collection
+    subscribers.py                 # Product-upsert/delete event subscribers
+  ingestion/
+    loader.py, chunker.py          # Read Markdown and split by section heading
+  query/
+    product_query.py               # Structured product search parameters
+    decomposition.py               # LLM retrieval planner and focused subqueries
+    expansion.py                   # Alternative wording for one requirement
+  retrieval/
+    products/
+      semantic.py, keyword.py, hybrid.py, reranked.py
+    documents/
+      base.py                      # Strategy ABC and request/result contracts
+      backend.py                   # Shared search and final reranking/dedup
+      direct.py                    # One dense search
+      decomposition.py             # One candidate group per requirement
+      multi_query.py               # Equivalent queries + rank fusion
+      selector.py                  # Mode, LLM planning, bounded fallback policy
+      pipeline.py                  # Registry, dispatch and composition root
+  ranking/
+    fusion.py, reranker.py         # Shared RRF and cached cross-encoder
+  rag/
+    product.py, document.py        # Retrieval, augmentation and generation
+```
+
+The document pipeline dispatches through a registry of concrete
+`RetrievalStrategy` implementations, each with an asynchronous
+`retrieve(request)` method and a common `RetrievalResult`. The selector
+chooses a plan; the strategies decide how to search; the backend ranks the
+candidate groups. The pipeline allows at most one direct-to-multi-query
+fallback before final reranking. `DocumentRAGService` consumes the pipeline
+through dependency injection rather than implementing each retrieval algorithm.
+
+New strategies can implement the interface and be registered at the composition
+root in `retrieval/documents/pipeline.py`. To expose a new named strategy,
+also extend the allowed strategy names, selection policy and planner prompt as
+appropriate. A new strategy does not require rewriting the generation service.
+
+Product and document indexing share the same lazily initialized embedding
+model, Qdrant client and lock **within each process**. The existing product
+and knowledge collection names, embedding inputs and document chunk IDs are
+preserved; moving code does not require deleting data or rebuilding the index.
+The two collections remain separate. Product writes still use the event bus
+to update the catalog index. The cross-encoder is shared by product and document
+reranking. Optional product reranking now initializes its retriever with the
+catalog service.
+
+Old AI module paths have moved. Any local experiments or notebooks that import
+the old paths must update to the new ones. The supported indexing commands
+continue to work, and the document chunk preview is now:
+
+```powershell
+python -m app.ai.ingestion
+```
+
+The API paths and existing request bodies remain the same. Document RAG adds
+retrieval diagnostics as described below.
+
+## Document RAG: Adaptive Retrieval
+
+Product RAG (`POST /api/v1/ai/rag`) retrieves live catalog data.
+Document RAG (`POST /api/v1/ai/document-rag`) retrieves indexed policy
+sections, then generates an answer with source citations via Ollama.
+
+Index Markdown policy files before using document RAG:
+
+```powershell
+python -m scripts.index_knowledge_base
+```
+
+For local Qdrant storage, stop the API before running this script. Existing
+chunks are reused when their content hash and embedding model are unchanged.
+Only added/modified chunks are embedded; deleted chunks are removed.
+If you previously indexed documents without embedding-model metadata, run the
+indexer once to update those points.
+
+### Retrieval modes
+
+Set these environment variables in the PowerShell session that starts the API
+(or change the defaults in `app/core/config.py`), then restart the API:
+
+```powershell
+$env:DOCUMENT_RAG_RETRIEVAL_MODE = "auto"
+$env:DOCUMENT_RAG_USE_DECOMPOSITION = "true"
+$env:DOCUMENT_RAG_USE_RERANKER = "true"
+# Optional: set DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE only after evaluation.
+# Leaving it unset disables low-similarity fallback.
+```
+
+| Mode | How it works |
+|---|---|
+| `auto` (default) | Structured LLM planner chooses a strategy; known policy-topic rules help recover missed requirements. |
+| `direct` | Search the original question once; skip the planner. |
+| `decomposition` | Extract distinct requirements, search each separately, and deduplicate their selected chunks; one requirement falls back to direct. |
+| `multi_query` | Generate up to two alternative phrasings of the same information need, retain the original question, and fuse rankings with RRF. |
+
+In auto mode a question with multiple independent requirements takes precedence
+over multi-query expansion, unless decomposition is disabled. For a direct
+search, no results (or a top cosine similarity below an explicitly configured
+threshold) triggers multi-query fallback. The original results are reused.
+A low similarity score is not a calibrated confidence measure; tune a
+threshold on labeled policy queries before enabling that fallback.
+
+Examples of expected strategies (the model's actual selection can vary):
+
+- Direct: "How long does refund processing take?"
+- Decomposition: "Can I return a laptop after six days without its original
+  packaging, and when will my refund arrive?"
+- Multi-query: "When will I get my money back?"
+
+Optional cross-encoder reranking ranks up to ten candidates per single-query
+search or fused result, selecting three final chunks. For decomposition it
+selects up to two per requirement before deduplication, preserving coverage
+of different topics rather than fusing their unrelated ranks.
+
+The response retains `answer` and `sources` and adds
+`retrieval.strategy`, `retrieval.search_queries`, and `retrieval.reason`.
+Each source's `score` is the cosine similarity from its
+`retrieval_query` (the first search that returned it for fused results).
+`rrf_score` is the rank-fusion score, and `reranker_score` is the
+cross-encoder score if reranking was enabled. They are not probabilities.
+The final generation prompt uses the original question and retrieved text,
+not these diagnostic scores.
+
+The shared model and vector client are reused. Auto routing and expansion
+can add LLM calls and retrieval latency. The model-based planner and a small
+set of policy-specific rules do not guarantee correct routing or faithful
+answers; citation and retrieval evaluations are still needed.
+
+```powershell
+python -m pytest tests/test_document_retrieval.py tests/test_ai_architecture.py -q
+```
 
 ## 🗺️ Next Phases (Agentic AI Roadmap)
 * **Phase 7–10:** Modern LLM Fundamentals (RTX 5070 local models), Semantic Product Search (Vector DB), and RAG over product specs/FAQs.

@@ -1,11 +1,9 @@
 from pathlib import Path
 
-from app.ai.document_ingestion import (
-    load_document,
-    chunk_document
-)
+from app.ai.ingestion.loader import load_document
+from app.ai.ingestion.chunker import chunk_document
 
-from app.ai.knowledge_index import index_chunks
+from app.ai.indexing.knowledge_index import index_chunks
 
 
 def main():

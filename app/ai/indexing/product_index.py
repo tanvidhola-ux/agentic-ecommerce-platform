@@ -1,15 +1,13 @@
 """Local semantic index. Product IDs link vectors back to the live SQL catalog."""
 import hashlib
 import json
-import logging
 from threading import RLock
 from typing import Any, Mapping
 
-from starlette.concurrency import run_in_threadpool
 from app.core.config import settings
-from app.core.events import event_bus
 
-logger = logging.getLogger(__name__)
+from app.ai.indexing.embeddings import embedding_dimension
+from app.ai.indexing import vector_store
 
 
 def product_text(product: Mapping[str, Any]) -> str:
@@ -29,26 +27,23 @@ class QdrantSemanticIndex:
     """MiniLM (or configured model) + Qdrant, with injectable test doubles."""
 
     def __init__(self, model=None, client=None):
-        if model is None:
-            from sentence_transformers import SentenceTransformer
-            model = SentenceTransformer(settings.EMBEDDING_MODEL)
-        if client is None:
-            from qdrant_client import QdrantClient
-            client = (
-                QdrantClient(url=settings.QDRANT_URL)
-                if settings.QDRANT_URL
-                else QdrantClient(path=settings.QDRANT_PATH)
-            )
-        self.model = model
-        self.client = client
+        # Real product and document searches share a single resource bundle.
+        # Tests can still construct an isolated index using explicit test doubles.
+        self.resources = (
+            vector_store.get_vector_resources()
+            if model is None and client is None
+            else vector_store.VectorResources(model=model, client=client)
+        )
+        self.model = self.resources.model
+        self.client = self.resources.client
+        self.lock = self.resources.lock
         self.collection = settings.QDRANT_COLLECTION
-        self.model_name = settings.EMBEDDING_MODEL
-        self.lock = RLock()
+        self.model_name = self.resources.model_name
 
     def ensure_collection(self):
         from qdrant_client.models import Distance, VectorParams
 
-        dimension = self.model.get_sentence_embedding_dimension()
+        dimension = embedding_dimension(self.model)
         if dimension is None:
             raise RuntimeError("Embedding model did not report its dimension")
         if not self.client.collection_exists(self.collection):
@@ -177,23 +172,3 @@ def get_index() -> QdrantSemanticIndex:
         if _index is None:
             _index = QdrantSemanticIndex()
         return _index
-
-
-async def handle_product_upserted(payload: dict[str, Any]) -> None:
-    try:
-        await run_in_threadpool(lambda: get_index().upsert([payload]))
-    except Exception:
-        # Catalog write has already committed. Do not report it as failed.
-        logger.exception("Product %s indexing failed; reconcile the index", payload.get("id"))
-
-
-async def handle_product_deleted(payload: dict[str, Any]) -> None:
-    try:
-        await run_in_threadpool(lambda: get_index().delete(int(payload["id"])))
-    except Exception:
-        logger.exception("Product %s index deletion failed; reconcile the index", payload.get("id"))
-
-
-def register_ai_subscribers() -> None:
-    event_bus.subscribe("product_upserted", handle_product_upserted)
-    event_bus.subscribe("product_deleted", handle_product_deleted)
