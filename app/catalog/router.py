@@ -14,6 +14,8 @@ from app.auth.entities import UserEntity
 from app.core.dependencies import get_catalog_service, require_admin
 from app.ai.hybrid_search import HybridSearchService
 from app.ai.schemas import HybridSearchHit
+from app.ai.reranker import RerankedSearchService
+from app.ai.schemas import RerankedSearchHit
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])
 
@@ -172,4 +174,59 @@ async def hybrid_search(
         raise HTTPException(
             status_code=503,
             detail="Hybrid search unavailable"
+        )
+
+@router.get(
+    "/reranked-search",
+    response_model=List[RerankedSearchHit]
+)
+async def reranked_search(
+    q: str = Query(..., min_length=1, max_length=1000),
+    max_price: Optional[float] = Query(None, gt=0),
+    min_price: Optional[float] = Query(None, ge=0),
+    limit: int = Query(5, ge=1, le=50),
+    brand: Optional[str] = None,
+    category_slug: Optional[str] = None,
+    in_stock_only: bool = True,
+
+    service: CatalogService = Depends(
+        get_catalog_service
+    )
+):
+
+    try:
+        request = SemanticSearchRequest(
+            query=q,
+            max_price=max_price,
+            min_price=min_price,
+            limit=limit,
+            brand=brand,
+            category_slug=category_slug,
+            in_stock_only=in_stock_only
+        )
+
+    except ValidationError as exc:
+
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(
+                include_context=False,
+                include_url=False
+            )
+        ) from exc
+
+    try:
+        return await RerankedSearchService(
+            service
+        ).search(request)
+
+    except Exception:
+
+        logging.getLogger(__name__).exception(
+            "Reranked search failed"
+        )
+
+        raise HTTPException(
+            status_code=503,
+            detail="Reranked search unavailable"
         )

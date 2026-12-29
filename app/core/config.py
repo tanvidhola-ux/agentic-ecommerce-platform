@@ -10,14 +10,19 @@ BASE_DIR = Path(__file__).resolve().parent.parent.parent
 
 # Define the absolute path of your local SQLite database file
 DATABASE_FILE_PATH = BASE_DIR / "local_store.db"
-
 class Settings(BaseSettings):
     PROJECT_NAME: str = "Agentic E-commerce Platform"
     API_V1_STR: str = "/api/v1"
     COOKIE_SECURE: bool = False
 
     EMBEDDING_MODEL: str = "sentence-transformers/all-MiniLM-L6-v2"
+    RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
     QDRANT_COLLECTION: str = "ecommerce_products_v2"
+    QDRANT_KNOWLEDGE_COLLECTION: str = "ecommerce_knowledge_v1"
+    PRODUCT_RAG_USE_RERANKER: bool = False
+
+    DOCUMENT_RAG_USE_RERANKER: bool = False
+    DOCUMENT_RAG_USE_DECOMPOSITION: bool = True
     QDRANT_PATH: str = str(BASE_DIR / "qdrant_data_v2")
     QDRANT_URL: str = ""
     OLLAMA_URL: str = "http://localhost:11434"
