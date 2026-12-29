@@ -6,6 +6,12 @@ from app.ai.schemas import ChatRequest
 from app.core.config import settings
 from app.core.dependencies import get_current_user
 from app.auth.entities import UserEntity
+from app.ai.rag_service import RAGService
+from app.ai.schemas import RAGResponse
+from app.catalog.service import CatalogService
+from app.core.dependencies import get_catalog_service
+from app.ai.document_rag_service import DocumentRAGService
+from app.ai.schemas import DocumentRAGResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/ai", tags=["AI Shopping Assistant"])
@@ -42,3 +48,44 @@ async def ai_chat(
         logger.exception("Local chat model unavailable")
         raise HTTPException(status_code=503, detail="Chat model is unavailable.")
     return {"reply": reply}
+
+@router.post("/rag", response_model=RAGResponse)
+async def rag_chat(
+    req: ChatRequest,
+    user: UserEntity = Depends(get_current_user),
+    catalog: CatalogService = Depends(get_catalog_service)
+):
+
+    try:
+        return await RAGService(catalog).chat(req.message)
+
+    except Exception:
+        logger.exception("RAG request failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="RAG service unavailable"
+        )
+
+@router.post(
+    "/document-rag",
+    response_model=DocumentRAGResponse
+)
+async def document_rag_chat(
+    req: ChatRequest,
+    user: UserEntity = Depends(get_current_user)
+):
+
+    try:
+        return await DocumentRAGService().chat(
+            req.message
+        )
+
+    except Exception:
+
+        logger.exception("Document RAG failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="Document RAG service unavailable"
+        )

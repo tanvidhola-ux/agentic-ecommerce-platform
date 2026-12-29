@@ -1,0 +1,30 @@
+import httpx
+
+from app.core.config import settings
+
+
+class OllamaClient:
+
+    async def chat(self, messages, schema=None):
+
+        payload = {
+    "model": settings.OLLAMA_MODEL,
+    "messages": messages,
+    "stream": False,
+    "keep_alive": "30m",
+    "options": {"temperature": 0}
+}
+
+        if schema is not None:
+            payload["format"] = schema
+
+        async with httpx.AsyncClient(timeout=60) as client:
+
+            response = await client.post(
+                settings.OLLAMA_URL.rstrip("/") + "/api/chat",
+                json=payload
+            )
+
+            response.raise_for_status()
+
+        return response.json()["message"]["content"]

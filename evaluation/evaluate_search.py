@@ -38,11 +38,17 @@ def semantic_search(query, filters):
 
 
 def hybrid_search(query, filters):
+
+    candidate_limit = min(50, max(20, K * 4))
+
     products = search(
-        "hybrid-search", query, filters, K
+        "hybrid-search",
+        query,
+        filters,
+        candidate_limit
     )
 
-    return [p["id"] for p in products]
+    return [p["id"] for p in products[:K]]
 
 
 def bm25_search(query, filters):
@@ -68,6 +74,17 @@ def bm25_search(query, filters):
         raise ValueError("BM25 ranking may be truncated")
 
     return ids
+
+def reranked_search(query, filters):
+
+    products = search(
+        "reranked-search",
+        query,
+        filters,
+        K
+    )
+
+    return [p["id"] for p in products]
 
 def evaluate(retrieved, grades):
 
@@ -106,7 +123,8 @@ with dataset_path.open(encoding="utf-8") as file:
 methods = {
     "Semantic": semantic_search,
     "BM25": bm25_search,
-    "Hybrid": hybrid_search
+    "Hybrid": hybrid_search,
+    "Reranked": reranked_search
 }
 
 results = {

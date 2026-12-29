@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.catalog.schemas import ProductOut
+from typing import Literal
 
 
 class SemanticSearchRequest(BaseModel):
@@ -34,3 +35,71 @@ class HybridSearchHit(ProductOut):
     rrf_score: float
     semantic_rank: int | None = None
     keyword_rank: int | None = None
+
+class RerankedSearchHit(HybridSearchHit):
+    reranker_score: float
+    hybrid_rank: int
+
+class ProductSearchParameters(BaseModel):
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True
+    )
+
+    q: str = Field(min_length=1, max_length=1000)
+
+    brand: str | None = None
+
+    max_price: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False
+    )
+
+
+class RAGResponse(BaseModel):
+
+    answer: str
+
+    search_parameters: ProductSearchParameters
+
+    products: list[RerankedSearchHit | HybridSearchHit]
+
+class DocumentSource(BaseModel):
+
+    citation_id: str
+    source: str
+    section: str
+    text: str
+    score: float
+    reranker_score: float | None = None
+
+
+class DocumentRAGResponse(BaseModel):
+
+    answer: str
+    sources: list[DocumentSource]
+
+class InformationRequirement(BaseModel):
+
+    topic: Literal[
+        "Return Eligibility",
+        "Packaging Requirements",
+        "Refund Processing",
+        "Non-returnable Products",
+        "Delivery Time",
+        "Shipping Charges",
+        "Order Tracking",
+        "Other"
+    ]
+
+    search_query: str
+
+
+class QueryDecompositionResult(BaseModel):
+
+    requirements: list[InformationRequirement] = Field(
+        min_length=1,
+        max_length=5
+    )
