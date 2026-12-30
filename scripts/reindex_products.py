@@ -3,7 +3,7 @@ import asyncio
 
 from sqlalchemy import select
 from starlette.concurrency import run_in_threadpool
-from app.ai.indexing.product_index import get_index
+from app.ai.indexing.product_index import get_index, close_indexes
 from app.catalog.models import Product
 from app.core.database import async_session_factory
 
@@ -21,4 +21,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    finally:
+        close_indexes()

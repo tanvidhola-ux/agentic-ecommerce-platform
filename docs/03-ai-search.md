@@ -62,7 +62,7 @@ sequenceDiagram
     V-->>D: Same model and client
 ```
 
-Every new query still needs an embedding. We avoid loading model weights again and again. This is called lazy loading and caching. The reranker has its own cached model, returned by get_reranker_model(). The functions in knowledge_index.py also use get_vector_resources(). A separate process (including a new script run) has its own cache. The resource lock protects shared vector operations. Local disk Qdrant cannot be opened by multiple processes at the same time.
+Every new query still needs an embedding. We avoid loading model weights again and again. This is called lazy loading and caching. The reranker has its own cached model, returned by get_reranker_model(). The functions in knowledge_index.py also use get_vector_resources(). A separate process (including a new script run) has its own cache. The resource lock protects shared vector operations. Local disk Qdrant cannot be opened by multiple processes at the same time. When the API stops, its FastAPI lifespan calls close_indexes(). This clears the cached product index and closes the shared Qdrant client. Both indexing scripts also close it before exiting. No model is loaded just to shut down.
 
 ## Product indexing: what happens when the product changes?
 

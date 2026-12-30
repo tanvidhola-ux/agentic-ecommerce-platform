@@ -37,7 +37,6 @@ def hit(identifier, section="Refund Processing", score=0.8):
 @pytest.fixture(autouse=True)
 def settings_for_test(monkeypatch):
     monkeypatch.setattr(settings, "DOCUMENT_RAG_RETRIEVAL_MODE", "auto")
-    monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_DECOMPOSITION", True)
     monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_RERANKER", False)
     monkeypatch.setattr(settings, "DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE", None)
     monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_EVIDENCE_EVALUATOR", False)
@@ -77,6 +76,7 @@ async def test_simple_question_auto_direct(monkeypatch):
     trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "direct"
     assert trace.search_queries == ["Refund period?"]
+    assert trace.reason == "single_requirement"
     search.assert_called_once_with("Refund period?", 3)
     assert chunks[0]["retrieval_query"] == "Refund period?"
     assert llm.chat.await_count == 1
@@ -280,9 +280,9 @@ async def test_duplicate_expansions_are_reported_as_direct(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_forced_decomposition_overrides_auto_gate(monkeypatch):
-    monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_DECOMPOSITION", False)
-    monkeypatch.setattr(settings, "DOCUMENT_RAG_RETRIEVAL_MODE", "decomposition")
+@pytest.mark.parametrize("mode", ["auto", "decomposition"])
+async def test_multiple_requirements_use_decomposition(monkeypatch, mode):
+    monkeypatch.setattr(settings, "DOCUMENT_RAG_RETRIEVAL_MODE", mode)
     llm = Mock(chat=AsyncMock(return_value=plan(
         "decomposition",
         ("Delivery Time", "Delivery duration?"),
@@ -295,6 +295,20 @@ async def test_forced_decomposition_overrides_auto_gate(monkeypatch):
     )
     assert trace.strategy == "decomposition"
     assert [c["chunk_id"] for c in chunks] == ["delivery", "tracking"]
+
+
+@pytest.mark.asyncio
+async def test_forced_decomposition_single_requirement_uses_direct(monkeypatch):
+    monkeypatch.setattr(settings, "DOCUMENT_RAG_RETRIEVAL_MODE", "decomposition")
+    llm = Mock(chat=AsyncMock(return_value=plan(
+        "decomposition", ("Refund Processing", "Refund period?")
+    )))
+    search = Mock(return_value=[hit("refund")])
+    monkeypatch.setattr(backend, "search_documents", search)
+    trace, _ = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
+    assert trace.strategy == "direct"
+    assert trace.reason == "single_requirement"
+    search.assert_called_once_with("Refund period?", 3)
 
 
 def test_index_incremental_and_model_filter(test_semantic_index):

@@ -24,13 +24,12 @@ class Settings(BaseSettings):
     PRODUCT_RAG_USE_RERANKER: bool = False
 
     DOCUMENT_RAG_USE_RERANKER: bool = True
-    DOCUMENT_RAG_USE_DECOMPOSITION: bool = True  # auto-mode gate
     DOCUMENT_RAG_RETRIEVAL_MODE: Literal["auto", "direct", "decomposition", "multi_query", "hyde"] = "auto"
     # Optional direct-search fallback. Calibrate on labeled data before setting.
     DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE: float | None = Field(
         default=None, ge=-1, le=1, allow_inf_nan=False
     )
-    # Optional quality checks: off by default to preserve the baseline latency.
+    # Quality checks are enabled; disable individually for a faster baseline.
     DOCUMENT_RAG_USE_EVIDENCE_EVALUATOR: bool = True
     DOCUMENT_RAG_USE_ANSWER_VERIFIER: bool = True
     JUDGE_MODEL: str | None = None  # Reuse OLLAMA_MODEL when unset

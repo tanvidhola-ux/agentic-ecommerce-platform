@@ -73,7 +73,7 @@ sequenceDiagram
     F-->>U: ProductOut JSON
 ```
 
-Settings, the database engine and event bus live for the application process. Services and SQL sessions are created per request. Models and vector clients load once on first use in that process.
+Settings, the database engine and event bus live for the application process. Services and SQL sessions are created per request. Models and vector clients load once on first use in that process. FastAPI's lifespan closes the shared Qdrant client when the app stops.
 
 ### Main tables
 

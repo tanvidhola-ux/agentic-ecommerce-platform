@@ -18,7 +18,7 @@ The tests use in-memory SQLite and Qdrant, fake embeddings and mocked LLMs. [tes
 | [test_catalog_cart.py](../tests/test_catalog_cart.py) | Catalog, stock, checkout, key reuse and cancellation |
 | [test_semantic_search.py](../tests/test_semantic_search.py) | Product index changes, filters and search |
 | [test_retrieval.py](../tests/test_retrieval.py) | BM25, RRF and metrics |
-| [test_ai_architecture.py](../tests/test_ai_architecture.py) | Shared resources and factory objects |
+| [test_ai_architecture.py](../tests/test_ai_architecture.py) | Shared resources, shutdown and factory objects |
 | [test_document_retrieval.py](../tests/test_document_retrieval.py) | Chunk updates, strategies, groups and fallback |
 | [test_advanced_document_rag.py](../tests/test_advanced_document_rag.py) | HyDE, correction, verification, citations and metrics |
 
@@ -93,7 +93,7 @@ python -m evaluation.evaluate_document_rag --retrieval-only --label baseline-ret
 Remove-Item Env:ECOMMERCE_EVAL_TOKEN
 ```
 
-The label describes settings, but does not change them. Restart the API with a different mode or judge flags, then repeat with the same dataset/models and a different report name. The default HTTP timeout is 600 seconds for endpoint requests. Choose a different offline judge using --judge-model. Access tokens can expire during slow runs; inspect errors and get a new test token. Reports named document_rag_report*.json are ignored by Git.
+The label describes settings, but does not change them. The current defaults enable document reranking, evidence correction and answer verification. To compare with Advanced RAG, first start the API with direct retrieval and these three switches set to false for a basic RAG baseline. Restart the API with a different mode or judge flags, then repeat with the same dataset/models and a different report name. The default HTTP timeout is 600 seconds for endpoint requests. Choose a different offline judge using --judge-model. Access tokens can expire during slow runs; inspect errors and get a new test token. Reports named document_rag_report*.json are ignored by Git.
 
 Runtime guardrails reject or revise individual answers. Offline evaluation measures the whole system on labeled data. The benchmark answers must not be indexed as knowledge or supplied to the runtime answer generator.
 

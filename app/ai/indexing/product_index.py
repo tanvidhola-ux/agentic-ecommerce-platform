@@ -172,3 +172,11 @@ def get_index() -> QdrantSemanticIndex:
         if _index is None:
             _index = QdrantSemanticIndex()
         return _index
+
+
+def close_indexes() -> None:
+    """Clear the cached product wrapper and close the shared vector resources."""
+    global _index
+    with _index_lock:
+        _index = None
+        vector_store.close_vector_resources()

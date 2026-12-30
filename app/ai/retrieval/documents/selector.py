@@ -10,10 +10,9 @@ logger = logging.getLogger(__name__)
 
 
 class RetrievalStrategySelector:
-    def __init__(self, llm, *, mode, use_decomposition, min_score=None):
+    def __init__(self, llm, *, mode, min_score=None):
         self.llm = llm
         self.mode = mode
-        self.use_decomposition = use_decomposition
         self.min_score = min_score
 
     async def select(self, question) -> RetrievalPlan:
@@ -30,13 +29,11 @@ class RetrievalStrategySelector:
             logger.warning("Invalid retrieval plan; using direct search")
             return RetrievalPlan("direct", original, "invalid_plan")
 
-        if len(queries) > 1 and (
-            self.mode == "decomposition" or self.use_decomposition
-        ):
+        if len(queries) > 1:
             return RetrievalPlan("decomposition", tuple(queries), "multiple_requirements")
         if self.mode == "auto" and strategy == "multi_query":
             return RetrievalPlan("multi_query", original, "alternative_wording")
-        return RetrievalPlan("direct", original, "single_requirement_or_decomposition_disabled")
+        return RetrievalPlan("direct", original, "single_requirement")
 
     def fallback(self, question, result: RetrievalResult) -> RetrievalPlan | None:
         """Only auto-mode direct searches can escalate to multi-query."""

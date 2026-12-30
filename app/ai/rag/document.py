@@ -148,7 +148,6 @@ class DocumentRAGService:
             else:
                 try:
                     assessment = await self.answer_verifier.verify(message, context, answer)
-                    print("Verification:", assessment.model_dump())
                 except JUDGE_ERRORS:
                     logger.warning("Answer verification failed; abstaining")
                     diagnostics.verification_status = "error"
@@ -165,7 +164,5 @@ class DocumentRAGService:
 
             diagnostics.regeneration_attempts += 1
             answer = await self._generate(message, context, partial=partial, feedback=feedback)
-            print("Attempt:", attempt + 1)
-            print("Generated answer:", answer)
 
         raise AssertionError("Bounded verification loop exhausted unexpectedly")

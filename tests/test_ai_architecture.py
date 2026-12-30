@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from app.ai.indexing import product_index, vector_store
+from app.ai.indexing.product_index import get_index
 from app.ai.indexing.vector_store import get_vector_resources
 from app.ai.indexing.knowledge_index import index_chunks, search_documents
 from app.ai.ingestion.chunker import chunk_document
@@ -46,6 +47,75 @@ def test_lazy_resources_shared_between_indexes(monkeypatch, test_semantic_index)
     assert products.lock is vector_store.get_vector_resources().lock
     model_loader.assert_called_once()
     client_loader.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_lifespan_closes_shared_client_and_recreates_on_next_use(monkeypatch):
+    from app.main import app
+    import qdrant_client
+
+    # The autouse test fixture normally replaces these getters.
+    monkeypatch.setattr(vector_store, "get_vector_resources", get_vector_resources)
+    monkeypatch.setattr(product_index, "get_index", get_index)
+    monkeypatch.setattr(vector_store, "_resources", None)
+    monkeypatch.setattr(product_index, "_index", None)
+    clients = [Mock(), Mock()]
+    client_loader = Mock(side_effect=clients)
+    model_loader = Mock(return_value=Mock())
+    monkeypatch.setattr(qdrant_client, "QdrantClient", client_loader)
+    monkeypatch.setattr(vector_store, "load_embedding_model", model_loader)
+
+    # Starting and stopping without AI use must not load anything.
+    async with app.router.lifespan_context(app):
+        client_loader.assert_not_called()
+    model_loader.assert_not_called()
+    client_loader.assert_not_called()
+
+    async with app.router.lifespan_context(app):
+        first = product_index.get_index()
+        shared = get_vector_resources()
+        assert first.resources is shared
+        assert product_index.get_index() is first
+        assert shared.client is clients[0]
+        clients[0].close.assert_not_called()
+
+    clients[0].close.assert_called_once()
+    assert product_index._index is None
+    assert vector_store._resources is None
+    product_index.close_indexes()  # Repeated cleanup is harmless.
+    clients[0].close.assert_called_once()
+
+    async with app.router.lifespan_context(app):
+        second = product_index.get_index()
+        assert second is not first
+        assert second.resources is get_vector_resources()
+        assert second.client is clients[1]
+    clients[1].close.assert_called_once()
+    assert model_loader.call_count == client_loader.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_shutdown_releases_local_qdrant_disk_lock(monkeypatch, tmp_path):
+    from app.main import app
+    from qdrant_client import QdrantClient
+
+    monkeypatch.setattr(vector_store, "get_vector_resources", get_vector_resources)
+    monkeypatch.setattr(vector_store, "_resources", None)
+    monkeypatch.setattr(product_index, "_index", None)
+    monkeypatch.setattr(settings, "QDRANT_URL", "")
+    monkeypatch.setattr(settings, "QDRANT_PATH", str(tmp_path / "qdrant"))
+    monkeypatch.setattr(vector_store, "load_embedding_model", Mock())
+
+    async with app.router.lifespan_context(app):
+        resources = get_vector_resources()
+        assert resources.client.get_collections().collections == []
+
+    # A fresh client must be able to open the same disk directory.
+    reopened = QdrantClient(path=settings.QDRANT_PATH)
+    try:
+        assert reopened.get_collections().collections == []
+    finally:
+        reopened.close()
 
 
 @pytest.mark.asyncio

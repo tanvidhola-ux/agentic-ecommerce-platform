@@ -22,7 +22,6 @@ class DocumentRetrievalPipeline:
             else RetrievalStrategySelector(
                 llm,
                 mode=settings.DOCUMENT_RAG_RETRIEVAL_MODE,
-                use_decomposition=settings.DOCUMENT_RAG_USE_DECOMPOSITION,
                 min_score=settings.DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE,
             )
         )

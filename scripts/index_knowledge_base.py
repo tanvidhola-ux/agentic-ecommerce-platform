@@ -4,6 +4,7 @@ from app.ai.ingestion.loader import load_document
 from app.ai.ingestion.chunker import chunk_document
 
 from app.ai.indexing.knowledge_index import index_chunks
+from app.ai.indexing.product_index import close_indexes
 
 
 def main():
@@ -32,4 +33,7 @@ def main():
         print(f"{key}: {value}")
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        close_indexes()

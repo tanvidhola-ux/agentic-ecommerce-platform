@@ -31,3 +31,16 @@ def get_vector_resources() -> VectorResources:
         if _resources is None:
             _resources = VectorResources()
         return _resources
+
+
+def close_vector_resources() -> None:
+    """Close the shared client without loading a model if it was never used."""
+    global _resources
+    with _resource_lock:
+        if _resources is not None:
+            resources = _resources
+            try:
+                with resources.lock:
+                    resources.client.close()
+            finally:
+                _resources = None

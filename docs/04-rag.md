@@ -166,7 +166,7 @@ DOCUMENT_RAG_RETRIEVAL_MODE:
 - decomposition: use the LLM planner and split when multiple topics exist; otherwise direct.
 - auto: planner chooses direct, decomposition or MQ. Known policy-topic rules help recover missed requirements. HyDE is not auto-selected.
 
-If planner output fails Pydantic validation, it falls back to direct. An HTTP/model failure can still return 503. Invalid or duplicate MQ/HyDE generation can use direct. Decomposition is enabled by default in auto.
+If planner output fails Pydantic validation, it falls back to direct. An HTTP/model failure can still return 503. Invalid or duplicate MQ/HyDE generation can use direct. Auto mode always allows decomposition when the planner finds several requirements. There is no separate decomposition switch.
 
 ### How does fallback work?
 
@@ -240,7 +240,7 @@ EvidenceEvaluator.evaluate(question, context) uses an LLM with EvidenceAssessmen
 {"status":"partial","missing_queries":["What packaging is required for returns?"]}
 ```
 
-DocumentRAGService removes duplicates and already tried queries, calls pipeline.retrieve_missing with at most three missing queries. The pipeline uses decomposition directly, searches only those missing requirements, and returns new real chunks. Merge by chunk_id and reassess once. If partial, answer the supported part and mention what's missing. If insufficient or judge fails, return an abstention. An empty initial result abstains immediately.
+The evaluator must suggest searches only for missing information, not for requirements that the evidence already covers. DocumentRAGService removes duplicate and already tried query strings, calls pipeline.retrieve_missing with at most three missing queries. The pipeline uses decomposition directly, searches only those missing requirements, and returns new real chunks. Merge by chunk_id and reassess once. If partial, answer the supported part and mention what's missing. If insufficient or judge fails, return an abstention. An empty initial result abstains immediately.
 
 This is different from adaptive fallback: adaptive changes the strategy based on query/results; corrective retrieval checks evidence coverage.
 

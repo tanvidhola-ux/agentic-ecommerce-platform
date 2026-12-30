@@ -55,14 +55,15 @@ Swagger: http://127.0.0.1:8000/docs
 | OLLAMA_URL | http://localhost:11434 |
 | OLLAMA_MODEL | qwen2.5:7b |
 | PRODUCT_RAG_USE_RERANKER | false |
-| DOCUMENT_RAG_USE_RERANKER | false |
-| DOCUMENT_RAG_USE_DECOMPOSITION | true (auto-mode gate) |
+| DOCUMENT_RAG_USE_RERANKER | true |
 | DOCUMENT_RAG_RETRIEVAL_MODE | auto; direct, decomposition, multi_query, hyde also accepted |
 | DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE | unset/None; optional cosine threshold from -1 to 1, calibrate on labeled queries |
-| DOCUMENT_RAG_USE_EVIDENCE_EVALUATOR | false; enable targeted missing-evidence retrieval |
-| DOCUMENT_RAG_USE_ANSWER_VERIFIER | false; enable semantic verification and one regeneration |
+| DOCUMENT_RAG_USE_EVIDENCE_EVALUATOR | true; find missing evidence |
+| DOCUMENT_RAG_USE_ANSWER_VERIFIER | true; check the answer and retry once if needed |
 | JUDGE_MODEL | unset; reuse configured OLLAMA_MODEL, or set an installed judge model |
 | OLLAMA_TIMEOUT_SECONDS | 300; connection timeout 10s |
+
+Auto mode can use decomposition without an extra setting. Restart the API after changing settings.
 
 The actual access token lasts 10 minutes, despite the separate 60-minute setting. Override the default development SECRET_KEY before any shared deployment.
 
