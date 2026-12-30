@@ -174,7 +174,7 @@ def test_pipeline_initialization_does_not_instantiate_strategies(monkeypatch):
         constructor.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["direct", "decomposition", "multi_query"])
+@pytest.mark.parametrize("name", ["direct", "decomposition", "multi_query", "hyde"])
 def test_default_registry_supplies_concrete_strategy(name):
     backend, llm = Mock(), Mock()
     strategy = RetrievalStrategyFactory(backend, llm).create(name)

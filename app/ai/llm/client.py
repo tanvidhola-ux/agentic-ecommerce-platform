@@ -5,9 +5,12 @@ from app.core.config import settings
 
 
 class OllamaClient:
+    def __init__(self, model=None):
+        self.model = model or settings.OLLAMA_MODEL
+
     async def chat(self, messages, schema=None):
         payload = {
-            "model": settings.OLLAMA_MODEL,
+            "model": self.model,
             "messages": messages,
             "stream": False,
             "keep_alive": "30m",
@@ -17,8 +20,8 @@ class OllamaClient:
             payload["format"] = schema
 
         async with httpx.AsyncClient(
-    timeout=httpx.Timeout(300.0, connect=10.0)
-) as client:
+            timeout=httpx.Timeout(settings.OLLAMA_TIMEOUT_SECONDS, connect=10.0)
+        ) as client:
             response = await client.post(
                 settings.OLLAMA_URL.rstrip("/") + "/api/chat", json=payload
             )

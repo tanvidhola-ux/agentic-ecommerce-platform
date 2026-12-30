@@ -1,6 +1,6 @@
 """Compose retrieval strategies, select one, and finalize evidence."""
 from app.ai.retrieval.documents.backend import DocumentSearchBackend
-from app.ai.retrieval.documents.base import RetrievalRequest
+from app.ai.retrieval.documents.base import RetrievalPlan, RetrievalRequest
 from app.ai.retrieval.documents.factory import RetrievalStrategyFactory
 from app.ai.retrieval.documents.selector import RetrievalStrategySelector
 from app.ai.schemas import DocumentRetrievalTrace
@@ -44,3 +44,25 @@ class DocumentRetrievalPipeline:
                 )
 
         return result.trace, await self.backend.finalize(result.groups)
+
+    async def retrieve_missing(self, question: str, queries: list[str]) -> list[dict]:
+        """One targeted corrective batch (at most three distinct queries).
+
+        The caller already has evidence; bypass planning and normal fallback.
+        Each missing requirement gets its own group, just like decomposition.
+        """
+        distinct = []
+        seen = set()
+        for query in queries:
+            query = query.strip()
+            if query and query.casefold() not in seen:
+                distinct.append(query)
+                seen.add(query.casefold())
+            if len(distinct) == 3:
+                break
+        if not distinct:
+            return []
+        plan = RetrievalPlan("decomposition", tuple(distinct), "missing_evidence")
+        strategy = self.factory.create(plan.strategy)
+        result = await strategy.retrieve(RetrievalRequest(question, plan))
+        return await self.backend.finalize(result.groups)

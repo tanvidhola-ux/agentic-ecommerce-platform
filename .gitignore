@@ -34,3 +34,5 @@ qdrant_data_v2/
 htmlcov/
 .mypy_cache/
 .ruff_cache/
+# Local document RAG benchmark reports
+/document_rag_report*.json

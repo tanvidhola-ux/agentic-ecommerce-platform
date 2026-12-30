@@ -78,7 +78,7 @@ class DocumentSource(BaseModel):
     retrieval_query: str | None = None
 
 
-RetrievalStrategy = Literal["direct", "decomposition", "multi_query"]
+RetrievalStrategy = Literal["direct", "decomposition", "multi_query", "hyde"]
 
 
 class DocumentRetrievalTrace(BaseModel):
@@ -87,11 +87,20 @@ class DocumentRetrievalTrace(BaseModel):
     reason: str
 
 
+class DocumentRAGDiagnostics(BaseModel):
+    evidence_status: Literal["disabled", "not_run", "sufficient", "partial", "insufficient", "error"] = "not_run"
+    correction_queries: list[str] = Field(default_factory=list)
+    verification_status: Literal["disabled", "not_run", "passed", "failed", "error", "invalid_citations"] = "not_run"
+    regeneration_attempts: int = 0
+    outcome: Literal["answered", "insufficient_evidence", "verification_failed"] = "answered"
+
+
 class DocumentRAGResponse(BaseModel):
 
     answer: str
     sources: list[DocumentSource]
     retrieval: DocumentRetrievalTrace
+    diagnostics: DocumentRAGDiagnostics = Field(default_factory=DocumentRAGDiagnostics)
 
 class InformationRequirement(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -112,7 +121,8 @@ class InformationRequirement(BaseModel):
 
 class QueryDecompositionResult(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    strategy: RetrievalStrategy = "direct"
+    # HyDE is deliberately forced-only until evaluated.
+    strategy: Literal["direct", "decomposition", "multi_query"] = "direct"
 
     requirements: list[InformationRequirement] = Field(
         min_length=1,
@@ -125,3 +135,9 @@ class MultiQueryResult(BaseModel):
     queries: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(
         min_length=1, max_length=2
     )
+
+
+class HypotheticalDocumentResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    hypothetical_document: str = Field(min_length=1, max_length=1200)

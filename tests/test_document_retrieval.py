@@ -40,6 +40,9 @@ def settings_for_test(monkeypatch):
     monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_DECOMPOSITION", True)
     monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_RERANKER", False)
     monkeypatch.setattr(settings, "DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE", None)
+    monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_EVIDENCE_EVALUATOR", False)
+    monkeypatch.setattr(settings, "DOCUMENT_RAG_USE_ANSWER_VERIFIER", False)
+    monkeypatch.setattr(settings, "JUDGE_MODEL", None)
 
 
 @pytest.mark.asyncio

@@ -20,6 +20,8 @@ class RetrievalStrategySelector:
         original = (question,)
         if self.mode == "direct":
             return RetrievalPlan("direct", original, "forced_direct")
+        if self.mode == "hyde":
+            return RetrievalPlan("hyde", original, "forced_hyde")
         if self.mode == "multi_query":
             return RetrievalPlan("multi_query", original, "forced_multi_query")
         try:
