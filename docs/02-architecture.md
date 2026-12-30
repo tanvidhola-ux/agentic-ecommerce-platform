@@ -105,7 +105,7 @@ sequenceDiagram
     SQL-->>R: ORM rows
     R-->>S: ProductEntity list
     S-->>F: entities
-    Note over F,DB Pydantic serializes output; dependency commits or rolls back remaining work and closes session
+    Note over F,DB Pydantic serializes output dependency commits or rolls back remaining work and closes session
     F-->>C: product JSON
 ```
 
