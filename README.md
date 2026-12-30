@@ -1,14 +1,16 @@
 # 🛒 Agentic E-Commerce Platform Backend
 
-An enterprise-grade, asynchronous **Modular Monolith** built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, and **PostgreSQL/SQLite**, following **Clean Architecture**, **SOLID Principles**, and **Production Design Patterns**.
+**[Developer documentation](docs/README.md)** — setup, module/class architecture, sequence diagrams, database relationships, API reference, RAG and evaluation.
 
-Designed to run independently as a full e-commerce backend and serve as the deterministic transactional tool-server for **Autonomous Shopping AI Agents**.
+An asynchronous development prototype of a **Modular Monolith** built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, and **PostgreSQL/SQLite**, with layered architecture, SOLID-inspired interfaces and reusable design patterns.
+
+Designed as an e-commerce backend and foundation for future autonomous shopping agents. Current RAG endpoints are read-only; payment and notification providers are simulations.
 
 ---
 
 ## 🏗️ System Architecture & Clean Layering
 
-Every business domain (`auth`, `catalog`, `discounts`, `orders`) is strictly decoupled into pure layers so **HTTP routers have zero SQLAlchemy/database imports** and **business services depend only on abstract interfaces**:
+Business domains (`auth`, `catalog`, `discounts`, `orders`) use routers, services, repositories and domain entities. Dependency injection separates HTTP from SQL access; services still use framework schemas/exceptions, and repositories manage commits:
 
 ```text
 [ Client / AI Agent ]
@@ -34,13 +36,13 @@ Every business domain (`auth`, `catalog`, `discounts`, `orders`) is strictly dec
 | :--- | :--- | :--- |
 | **Clean Architecture & Repository** | `auth/`, `catalog/`, `discounts/`, `orders/` | Decouples SQLAlchemy (`models.py`) from business rules (`service.py`) via `AbstractRepository` + pure `@dataclass` Domain Entities (`entities.py`). |
 | **Composition Root (DI)** | `app/core/dependencies.py` | Single place wiring concrete SQLAlchemy repositories into services so **zero routers** know which database is used. |
-| **Strategy + Registry + Factory** | `app/discounts/` (`strategies.py`, `factory.py`) | Supports Percentage Coupons, Flat Vouchers, and Bank Offers (with expiry, `max_uses`, `min_order_amount`, and auto-picking the best offer) with **zero `if/else`** via `@register`. |
-| **Strategy + Adapter + Factory + Registry** | `app/payments/` (`strategies.py`, `factory.py`) | Adapts Stripe (cents), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
+| **Strategy + Registry + Factory** | `app/discounts/` (`strategies.py`, `factory.py`) | Supports Percentage Coupons, Flat Vouchers, and Bank Offers (with expiry, `max_uses`, `min_order_amount`, and auto-picking the best offer) without algorithm-specific factory branches via `@register`. |
+| **Strategy + Adapter + Factory + Registry** | `app/payments/` (`strategies.py`, `factory.py`) | Simulates Stripe (minor units), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
 | **State + Factory** | `app/orders/states.py` | Encapsulates order lifecycle rules (`Processing`, `Pending`, `Shipped`, `Delivered`, `Cancelled`) so cancellation rules require zero nested `if/else`. |
 | **Prototype + Builder** | `app/notifications/invoice.py` | Clones a master `InvoicePrototype` in RAM (`copy.deepcopy`) and injects customer/order fields via a fluent `InvoiceBuilder`. |
 | **Decorator** | `app/notifications/decorators.py` | Dynamically stacks `EmailNotifierDecorator`, `SMSNotifierDecorator`, and `WhatsAppNotifierDecorator` over `BaseNotifier` in any combination without class explosion. |
-| **Observer (Pub/Sub)** | `app/core/events.py`, `app/notifications/subscribers.py` | Decouples `OrderService` from `notifications/`: checkout publishes `"order_placed"` / `"order_cancelled"`, and subscribers build invoices & send alerts automatically. |
-| **Facade** | `app/orders/service.py` (`OrderService.checkout`) | Single transactional method orchestrating Cart, Stock Validation, Best Discount, Payment Gateway, Order Creation, and Event Publishing. |
+| **Observer (Pub/Sub)** | `app/core/events.py`, `app/notifications/subscribers.py` | Decouples `OrderService` from `notifications/`: checkout publishes `"order_placed"`, and subscribers build invoice text & print simulated alerts. |
+| **Facade** | `app/orders/service.py` (`OrderService.checkout`) | Orchestrates Cart, Stock Validation, Best Discount, simulated Payment Gateway, Order Creation, and Event Publishing across explicit commit boundaries. |
 | **Dual-Token Auth (HttpOnly + DB)** | `app/auth/` | Short-lived **10-min Access Token** (stateless Bearer) + **7-day Refresh Token** (stored in `HttpOnly` Cookie, SHA-256 hashed in `user_refresh_tokens` for per-device revocation). |
 | **Hybrid SQL-JSON** | `app/catalog/models.py` | ACID relational columns (`price`, `stock`, `ForeignKey`) paired with a flexible `JSON` `attributes` column for diverse product specs. |
 
@@ -139,7 +141,7 @@ Optional filters: `brand`, `category_slug`, `min_price`, `max_price`,
 `in_stock_only` (defaults to true), and `min_score` (-1 to 1).
 The API returns the live product fields plus a cosine relevance score, not a
 calibrated probability of relevance. Disabled products are excluded.
-Set explicit budget filters; free-text price extraction is not implemented yet.
+Set explicit budget filters for this endpoint; the separate product RAG endpoint extracts brand and budget from text.
 
 ### Configuration and limitations
 
@@ -289,23 +291,30 @@ app/ai/
       decomposition.py             # One candidate group per requirement
       multi_query.py               # Equivalent queries + rank fusion
       selector.py                  # Mode, LLM planning, bounded fallback policy
-      pipeline.py                  # Registry, dispatch and composition root
+      registry.py                  # Strategy name -> concrete class
+      factory.py                   # Instantiate the selected class only
+      pipeline.py                  # Initialize, dispatch, and finalize retrieval
   ranking/
     fusion.py, reranker.py         # Shared RRF and cached cross-encoder
   rag/
     product.py, document.py        # Retrieval, augmentation and generation
 ```
 
-The document pipeline dispatches through a registry of concrete
-`RetrievalStrategy` implementations, each with an asynchronous
-`retrieve(request)` method and a common `RetrievalResult`. The selector
-chooses a plan; the strategies decide how to search; the backend ranks the
-candidate groups. The pipeline allows at most one direct-to-multi-query
-fallback before final reranking. `DocumentRAGService` consumes the pipeline
-through dependency injection rather than implementing each retrieval algorithm.
+The document pipeline uses Strategy, Factory and Registry. Each concrete
+`RetrievalStrategy` implements an asynchronous `retrieve(request)` method
+with a common `RetrievalResult`. The selector chooses a plan. The factory
+looks up a class in `STRATEGY_REGISTRY` and initializes only the selected
+strategy, injecting the shared backend and LLM client. Strategies decide
+how to search, and the backend ranks the candidate groups. The pipeline
+allows at most one direct-to-multi-query fallback before final reranking.
+`DocumentRAGService` creates `DocumentRetrievalPipeline(llm)` directly
+and calls `pipeline.retrieve(question)`; no extra builder or pass-through
+method is required. The pipeline creates its selector, backend and factory
+in its constructor. Tests may supply an alternate backend, selector or
+class registry without changing production retrieval logic.
 
-New strategies can implement the interface and be registered at the composition
-root in `retrieval/documents/pipeline.py`. To expose a new named strategy,
+New strategies can implement the interface and be added to the
+class registry in `retrieval/documents/registry.py`. To expose a new named strategy,
 also extend the allowed strategy names, selection policy and planner prompt as
 appropriate. A new strategy does not require rewriting the generation service.
 
