@@ -1,0 +1,2201 @@
+diff --git a/README.md b/README.md
+index 433c275..5a89981 100644
+--- a/README.md
++++ b/README.md
+@@ -1,14 +1,16 @@
+ # 🛒 Agentic E-Commerce Platform Backend
+ 
+-An enterprise-grade, asynchronous **Modular Monolith** built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, and **PostgreSQL/SQLite**, following **Clean Architecture**, **SOLID Principles**, and **Production Design Patterns**.
++**[Developer documentation](docs/README.md)** — setup, module/class architecture, sequence diagrams, database relationships, API reference, RAG and evaluation.
+ 
+-Designed to run independently as a full e-commerce backend and serve as the deterministic transactional tool-server for **Autonomous Shopping AI Agents**.
++An asynchronous development prototype of a **Modular Monolith** built with **FastAPI**, **SQLAlchemy 2.0**, **Alembic**, and **PostgreSQL/SQLite**, with layered architecture, SOLID-inspired interfaces and reusable design patterns.
++
++Designed as an e-commerce backend and foundation for future autonomous shopping agents. Current RAG endpoints are read-only; payment and notification providers are simulations.
+ 
+ ---
+ 
+ ## 🏗️ System Architecture & Clean Layering
+ 
+-Every business domain (`auth`, `catalog`, `discounts`, `orders`) is strictly decoupled into pure layers so **HTTP routers have zero SQLAlchemy/database imports** and **business services depend only on abstract interfaces**:
++Business domains (`auth`, `catalog`, `discounts`, `orders`) use routers, services, repositories and domain entities. Dependency injection separates HTTP from SQL access; services still use framework schemas/exceptions, and repositories manage commits:
+ 
+ ```text
+ [ Client / AI Agent ]
+@@ -34,13 +36,13 @@ Every business domain (`auth`, `catalog`, `discounts`, `orders`) is strictly dec
+ | :--- | :--- | :--- |
+ | **Clean Architecture & Repository** | `auth/`, `catalog/`, `discounts/`, `orders/` | Decouples SQLAlchemy (`models.py`) from business rules (`service.py`) via `AbstractRepository` + pure `@dataclass` Domain Entities (`entities.py`). |
+ | **Composition Root (DI)** | `app/core/dependencies.py` | Single place wiring concrete SQLAlchemy repositories into services so **zero routers** know which database is used. |
+-| **Strategy + Registry + Factory** | `app/discounts/` (`strategies.py`, `factory.py`) | Supports Percentage Coupons, Flat Vouchers, and Bank Offers (with expiry, `max_uses`, `min_order_amount`, and auto-picking the best offer) with **zero `if/else`** via `@register`. |
+-| **Strategy + Adapter + Factory + Registry** | `app/payments/` (`strategies.py`, `factory.py`) | Adapts Stripe (cents), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
++| **Strategy + Registry + Factory** | `app/discounts/` (`strategies.py`, `factory.py`) | Supports Percentage Coupons, Flat Vouchers, and Bank Offers (with expiry, `max_uses`, `min_order_amount`, and auto-picking the best offer) without algorithm-specific factory branches via `@register`. |
++| **Strategy + Adapter + Factory + Registry** | `app/payments/` (`strategies.py`, `factory.py`) | Simulates Stripe (minor units), Razorpay (paise), and Cash on Delivery behind one `AbstractPaymentGateway` (`charge()` / `refund()`). |
+ | **State + Factory** | `app/orders/states.py` | Encapsulates order lifecycle rules (`Processing`, `Pending`, `Shipped`, `Delivered`, `Cancelled`) so cancellation rules require zero nested `if/else`. |
+ | **Prototype + Builder** | `app/notifications/invoice.py` | Clones a master `InvoicePrototype` in RAM (`copy.deepcopy`) and injects customer/order fields via a fluent `InvoiceBuilder`. |
+ | **Decorator** | `app/notifications/decorators.py` | Dynamically stacks `EmailNotifierDecorator`, `SMSNotifierDecorator`, and `WhatsAppNotifierDecorator` over `BaseNotifier` in any combination without class explosion. |
+-| **Observer (Pub/Sub)** | `app/core/events.py`, `app/notifications/subscribers.py` | Decouples `OrderService` from `notifications/`: checkout publishes `"order_placed"` / `"order_cancelled"`, and subscribers build invoices & send alerts automatically. |
+-| **Facade** | `app/orders/service.py` (`OrderService.checkout`) | Single transactional method orchestrating Cart, Stock Validation, Best Discount, Payment Gateway, Order Creation, and Event Publishing. |
++| **Observer (Pub/Sub)** | `app/core/events.py`, `app/notifications/subscribers.py` | Decouples `OrderService` from `notifications/`: checkout publishes `"order_placed"`, and subscribers build invoice text & print simulated alerts. |
++| **Facade** | `app/orders/service.py` (`OrderService.checkout`) | Orchestrates Cart, Stock Validation, Best Discount, simulated Payment Gateway, Order Creation, and Event Publishing across explicit commit boundaries. |
+ | **Dual-Token Auth (HttpOnly + DB)** | `app/auth/` | Short-lived **10-min Access Token** (stateless Bearer) + **7-day Refresh Token** (stored in `HttpOnly` Cookie, SHA-256 hashed in `user_refresh_tokens` for per-device revocation). |
+ | **Hybrid SQL-JSON** | `app/catalog/models.py` | ACID relational columns (`price`, `stock`, `ForeignKey`) paired with a flexible `JSON` `attributes` column for diverse product specs. |
+ 
+@@ -139,7 +141,7 @@ Optional filters: `brand`, `category_slug`, `min_price`, `max_price`,
+ `in_stock_only` (defaults to true), and `min_score` (-1 to 1).
+ The API returns the live product fields plus a cosine relevance score, not a
+ calibrated probability of relevance. Disabled products are excluded.
+-Set explicit budget filters; free-text price extraction is not implemented yet.
++Set explicit budget filters for this endpoint; the separate product RAG endpoint extracts brand and budget from text.
+ 
+ ### Configuration and limitations
+ 
+diff --git a/docs/01-setup.md b/docs/01-setup.md
+new file mode 100644
+index 0000000..50e3520
+--- /dev/null
++++ b/docs/01-setup.md
+@@ -0,0 +1,92 @@
++# 01. Setup and reconstruction
++
++[Guide index](README.md)
++
++## Local setup
++
++Use Python 3.12 (the project's development workflow), Git and a running Ollama installation for generation. Hugging Face model files are downloaded on first use if missing from the local cache; an Internet connection or a pre-populated cache is needed. Qdrant can run embedded on disk, so no separate vector server is required initially.
++
++From PowerShell:
++
++```powershell
++git clone https://github.com/tanvidhola-ux/agentic-ecommerce-platform.git
++cd agentic-ecommerce-platform
++py -3.12 -m venv .venv
++.\.venv\Scripts\Activate.ps1
++python -m pip install -r requirements.txt
++
++# Use a strong, private development signing secret; don't commit it.
++$env:SECRET_KEY = [guid]::NewGuid().ToString("N") + [guid]::NewGuid().ToString("N")
++alembic upgrade head
++python seeds_products.py
++python -m scripts.reindex_products
++python -m app.ai.ingestion
++python -m scripts.index_knowledge_base
++
++# If Ollama is not already serving, start it separately (ollama serve).
++ollama pull qwen2.5:7b
++python -m scripts.smoke_test_llm
++python -m uvicorn app.main:app --reload
++```
++
++Open http://127.0.0.1:8000/docs for Swagger. The HTTP app can be started without Ollama; AI generation will fail until the model service is available. Test SQL-only methods first. Stop the API before running indexing scripts against the same **local** Qdrant path; run one worker in local mode. Never seed or run destructive reconciliation against a production database unintentionally.
++
++The seed script inserts missing categories/products by slug without updating existing rows. It writes SQL directly, bypassing product events; therefore run the reconciliation script afterwards. Product IDs are generated by SQL and may differ between databases; evaluation labels must match the seeded IDs. Do not delete data just to make IDs match.
++
++## Build from scratch (implementation order)
++
++Each row is a small milestone; follow the linked source-level chapter for the full interaction and correctness conditions.
++
++| Step | Create or implement | Verify |
++| --- | --- | --- |
++| 1 | [Core architecture](02-architecture.md): requirements, Settings, async engine, Base, session dependency, FastAPI entrypoint | GET / |
++| 2 | [Database](03-database.md) and Alembic environment/migrations; create models in dependency order | alembic current; inspect schema |
++| 3 | [Auth](backend/04-auth.md): entities, schemas, bcrypt and JWT helpers, repository, service, routes, DI | register, login, me, address, logout |
++| 4 | [Catalog](backend/05-catalog.md): category/product ORM + dataclasses, mapper and filters, service, public read/admin write | create a category/product, filter products |
++| 5 | [Discounts and payments](backend/07-discounts-payments.md): discount validity, strategy ABC + class registry, mock payment interface + implementations | deterministic discount calculations |
++| 6 | [Orders](backend/06-orders.md): cart and order entities, repository, money helpers, state registry, checkout claim, transaction and authorization | add item, checkout twice with same key, cancel |
++| 7 | [Events and notifications](backend/08-events-notifications.md): EventBus, invoice builder, decorator stack, register handlers | checkout prints simulation |
++| 8 | [Model lifecycle](ai/09-ai-architecture.md) and [indexing](ai/10-indexing.md): shared MiniLM/Qdrant resource, product index and subscribers | seed, reconcile, search, modify price vs text |
++| 9 | [Product retrieval](ai/11-product-search.md): dense, BM25, RRF and cross-encoder | compare endpoint rankings |
++| 10 | [Product RAG](ai/12-product-rag.md): Ollama client, structured query parsing and answer generation | HP laptop under 80,000 |
++| 11 | [Document retrieval](ai/13-document-retrieval.md): Markdown chunker, knowledge index, plan/request/result, three strategies, selection and fallback | direct and multi-requirement questions |
++| 12 | [Document RAG](ai/14-document-rag.md): final sources, grounding, citations, diagnostics | refund or unsupported policy |
++| 13 | [Evaluation](16-testing-evaluation.md): tests and labeled search data | pytest, compare metrics |
++
++When rebuilding a single module: first write data contracts and domain rules, then persistence, then service tests, then HTTP endpoints and DI. Migrate schemas through Alembic rather than editing deployed tables manually. Reuse existing abstractions instead of stacking unused wrappers.
++
++## Runtime configuration
++
++`app/core/config.py` builds one `Settings()` object; read environment variables before launching the process. Restart after changes. Current defaults are for development.
++
++| Name | Default / meaning |
++| --- | --- |
++| DATABASE_URL | sqlite+aiosqlite:/// absolute project-root/local_store.db; for PostgreSQL use postgresql+asyncpg:// with private credentials |
++| SECRET_KEY | insecure development default; override before any shared deployment |
++| ALGORITHM | HS256 |
++| COOKIE_SECURE | false for local HTTP; true for HTTPS deployment |
++| API_V1_STR | /api/v1 |
++| EMBEDDING_MODEL | sentence-transformers/all-MiniLM-L6-v2 |
++| RERANKER_MODEL | cross-encoder/ms-marco-MiniLM-L6-v2 |
++| QDRANT_PATH | absolute project-root/qdrant_data_v2 |
++| QDRANT_URL | empty = embedded disk; set to a configured server URL for separate service |
++| QDRANT_COLLECTION | ecommerce_products_v2 |
++| QDRANT_KNOWLEDGE_COLLECTION | ecommerce_knowledge_v1 (must differ from product collection) |
++| OLLAMA_URL | http://localhost:11434 |
++| OLLAMA_MODEL | qwen2.5:7b |
++| PRODUCT_RAG_USE_RERANKER | false |
++| DOCUMENT_RAG_USE_RERANKER | false |
++| DOCUMENT_RAG_USE_DECOMPOSITION | true (auto-mode gate) |
++| DOCUMENT_RAG_RETRIEVAL_MODE | auto; direct, decomposition, multi_query also accepted |
++| DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE | unset/None; optional cosine threshold from -1 to 1, calibrate on labeled queries |
++
++Access tokens are issued for 10 minutes by AuthService, despite the separately declared ACCESS_TOKEN_EXPIRE_MINUTES default in settings. See [auth](backend/04-auth.md). The snapshot does not load a .env file via Settings automatically; export variables in the shell. Keep .env, tokens, real databases and generated vector data out of Git.
++
++## Local development checks
++
++```powershell
++python -m pytest -q
++python -m evaluation.evaluate_search  # API running; matching labeled seed data
++```
++
++See [testing](16-testing-evaluation.md) for interpreting failures and measurement limits.
+diff --git a/docs/02-architecture.md b/docs/02-architecture.md
+new file mode 100644
+index 0000000..9f3a42e
+--- /dev/null
++++ b/docs/02-architecture.md
+@@ -0,0 +1,138 @@
++# 02. System architecture and dependency flow
++
++[Guide index](README.md)
++
++## High-level design
++
++A modular monolith means all HTTP domain modules execute in one FastAPI process, with internal Python calls. It does not mean every component owns a separate server. Ollama and optional PostgreSQL/Qdrant server are infrastructure services.
++
++```mermaid
++flowchart TD
++    Client[Swagger or HTTP client] --> API[FastAPI app.main]
++    API --> Auth[Auth]
++    API --> Catalog[Catalog]
++    API --> Orders[Cart and orders]
++    API --> Discounts[Discounts]
++    API --> AI[AI router]
++    Auth --> SQL[(SQL)]
++    Catalog --> SQL
++    Orders --> SQL
++    Discounts --> SQL
++    Orders --> Discounts
++    Orders --> Pay[Payment gateway simulations]
++    Orders --> Bus[In-process EventBus]
++    Catalog --> Bus
++    Bus --> Notify[Invoice and console notifications]
++    Bus --> Index[Product vector indexing]
++    AI --> Catalog
++    AI --> Retrieval[Product and document retrievers]
++    Retrieval --> Embed[Shared MiniLM]
++    Retrieval --> Vector[(Qdrant)]
++    Index --> Embed
++    Index --> Vector
++    Retrieval --> Rank[Cross-encoder]
++    AI --> LLM[Ollama]
++    Policy[Markdown policy files] --> Job[Offline document indexer]
++    Job --> Vector
++```
++
++The catalog routes also expose three product retrieval endpoints. AI routes accept read-only questions; they cannot call order mutations. SQL, not model output, controls permissions, inventory, totals and orders.
++
++## Layers and objects
++
++| File in a domain | Responsibility | Example |
++| --- | --- | --- |
++| models.py | SQLAlchemy persistence shape / relationships | Product (row) |
++| entities.py | Pure Python dataclasses, business properties | ProductEntity.is_in_stock |
++| schemas.py | HTTP validation and output shape | ProductCreate, ProductOut |
++| repository.py | Abstract contract + concrete SQL implementation and mapping | AbstractCatalogRepository, SQLAlchemyCatalogRepository |
++| service.py | Domain orchestration/rules | CatalogService |
++| router.py | HTTP route, request dependencies, response model | list_products |
++
++These layers improve testability, although the current services still import Pydantic schemas and FastAPI HTTPException, and repositories commit. This is a layered architecture inspired by Clean Architecture, not strict framework isolation.
++
++```mermaid
++classDiagram
++    class AbstractCatalogRepository {
++      <<abstract>>
++      +list_products()
++      +create_product()
++    }
++    class SQLAlchemyCatalogRepository {
++      +db
++      +_to_product_entity()
++      +list_products()
++      +create_product()
++    }
++    class CatalogService {
++      +repo
++      +list_products()
++      +create_product()
++    }
++    class ProductEntity {
++      +is_in_stock()
++    }
++    AbstractCatalogRepository <|-- SQLAlchemyCatalogRepository
++    CatalogService --> AbstractCatalogRepository : injected
++    SQLAlchemyCatalogRepository --> ProductEntity : maps rows
++```
++
++## Composition root
++
++Read [app/core/dependencies.py](../app/core/dependencies.py), [database.py](../app/core/database.py), [main.py](../app/main.py).
++
++`get_catalog_service(db=Depends(get_db_session))` constructs `CatalogService(SQLAlchemyCatalogRepository(db))`. The route receives that object, not a SQL connection or singleton service. Similarly `get_order_service` builds an order repo, catalog repo and discount service on the injected session. FastAPI normally caches repeated dependency calls within one request. Authentication gets an AuthService with an auth repository. `get_current_user` resolves the Bearer token; `require_admin` adds authorization.
++
++```mermaid
++sequenceDiagram
++    actor C as Client
++    participant F as FastAPI
++    participant D as dependencies.py
++    participant DB as get_db_session
++    participant R as SQLAlchemyCatalogRepository
++    participant S as CatalogService
++    participant SQL as SQL database
++    C->>F: GET /api/v1/catalog/products
++    F->>D: resolve get_catalog_service
++    D->>DB: get session
++    DB-->>D: AsyncSession
++    D->>R: construct(session)
++    D->>S: construct(repository)
++    D-->>F: CatalogService instance
++    F->>S: list_products(filters)
++    S->>R: list_products(filters)
++    R->>SQL: execute SELECT
++    SQL-->>R: ORM rows
++    R-->>S: ProductEntity list
++    S-->>F: entities
++    Note over F,DB: Pydantic serializes output; dependency commits or rolls back remaining work and closes session
++    F-->>C: product JSON
++```
++
++The session provider's commit/rollback is not a global transaction guarantee: many repositories commit earlier. See [database](03-database.md).
++
++## Startup and lifetime
++
++| Lifetime | Objects |
++| --- | --- |
++| Per application process | Settings, async engine, session factory, EventBus, class registries |
++| Lazy per process | VectorResources, QdrantSemanticIndex, cross-encoder |
++| Per request/dependency | AsyncSession, service and repository instances |
++| Per DocumentRAGService | OllamaClient if not injected, DocumentRetrievalPipeline and its selector/backend/factory |
++| Per selected strategy | Concrete strategy object from factory |
++| Per query | Embedding vectors, plans, candidate groups, ranked results and LLM messages |
++
++`main.py` imports payment/discount strategies so decorators register classes, registers event handlers, creates the FastAPI app and includes routers. This is module import initialization, not a durable service startup job. Models are lazy; they are not loaded merely by importing app.main.
++
++## Why these choices?
++
++| Choice | Reason at current size | Alternative / when |
++| --- | --- | --- |
++| FastAPI + async Python | Validation, OpenAPI, awaitable SQL/HTTP | Django/DRF when built-in admin/ORM ecosystem is primary |
++| Modular monolith | Simple local debugging and shared DB transactions | Services with independent scaling when boundaries and operational need justify them |
++| SQLAlchemy + Alembic | Async repositories and explicit schema migrations | Django ORM within Django; direct SQL for narrowly optimized queries |
++| SQLite | Easy standalone development | PostgreSQL for multi-user concurrency and stronger deployment controls |
++| Qdrant + SQL | Dedicated vector search while retaining transactional source of truth | pgvector for single DB operations; FAISS for local vector-only indexing |
++| Ollama | Local generation and easy model swapping through an adapter | Hosted provider for managed compute; change adapter and validate structured output behavior |
++
++The choices are pragmatic design decisions, not proof that alternatives are inferior. Keep domain rules deterministic even after introducing agents.
+diff --git a/docs/03-database.md b/docs/03-database.md
+new file mode 100644
+index 0000000..2fca0a4
+--- /dev/null
++++ b/docs/03-database.md
+@@ -0,0 +1,143 @@
++# 03. Data and persistence
++
++[Guide index](README.md)
++
++## Entity relationship diagram
++
++This shows current ORM relationships and key fields, not every column. See models.py in auth, catalog, discounts and orders, and migration files for exact columns and constraints.
++
++```mermaid
++erDiagram
++    USERS ||--o| USER_PROFILES : has
++    USERS ||--o{ USER_ADDRESSES : owns
++    USERS ||--o{ USER_REFRESH_TOKENS : owns
++    USERS ||--o| CARTS : owns
++    USERS ||--o{ ORDERS : places
++    USERS ||--o{ CHECKOUT_IDEMPOTENCY_RECORDS : claims
++    CATEGORIES ||--o{ PRODUCTS : classifies
++    CARTS ||--o{ CART_ITEMS : contains
++    PRODUCTS ||--o{ CART_ITEMS : referenced_by
++    ORDERS ||--o{ ORDER_ITEMS : contains
++    PRODUCTS o|--o{ ORDER_ITEMS : referenced_by
++    ORDERS o|--o| CHECKOUT_IDEMPOTENCY_RECORDS : completed_order
++    USERS {
++      int id PK
++      string email UK
++      string hashed_password
++      boolean is_admin
++    }
++    USER_PROFILES {
++      int id PK
++      int user_id FK, UK
++    }
++    USER_ADDRESSES {
++      int id PK
++      int user_id FK
++      boolean is_default
++    }
++    USER_REFRESH_TOKENS {
++      int id PK
++      int user_id FK
++      string token_hash UK
++      datetime expires_at
++      boolean is_revoked
++    }
++    CATEGORIES {
++      int id PK
++      string slug UK
++    }
++    PRODUCTS {
++      int id PK
++      int category_id FK
++      string slug UK
++      decimal price
++      int stock
++      json attributes
++      boolean is_available
++    }
++    CARTS {
++      int id PK
++      int user_id FK, UK
++    }
++    CART_ITEMS {
++      int id PK
++      int cart_id FK
++      int product_id FK
++      int quantity
++    }
++    ORDERS {
++      int id PK
++      int user_id FK
++      string order_id UK
++      string idempotency_id
++      decimal total_price
++      string shipping_address
++      string order_status
++      string payment_status
++    }
++    ORDER_ITEMS {
++      int id PK
++      int order_id FK
++      int product_id FK
++      decimal price_at_purchase
++      int quantity
++    }
++    CHECKOUT_IDEMPOTENCY_RECORDS {
++      int id PK
++      int user_id FK
++      string idempotency_key
++      string request_fingerprint
++      string status
++      int order_id FK, UK
++      datetime lease_expires_at
++    }
++    DISCOUNTS {
++      int id PK
++      string code UK
++      string discount_type
++      float value
++      int times_used
++      int max_uses
++    }
++```
++
++Key details:
++
++- Product attributes use JSON for category-specific specs. Price, stock and relationships remain relational.
++- Cart prices are live from linked Product. Order items snapshot purchase price, not product name; if a product is deleted, the nullable order-item product FK is designed to be set null and the mapper shows "Deleted Product".
++- Order shipping address is a copied string. Later address edits do not rewrite historical orders.
++- Cart has a unique user_id. Order uniqueness is scoped to (user_id, idempotency_id), and claim uniqueness to (user_id, idempotency_key); claim order_id is also unique.
++- Discounts are standalone records; current order rows do not store a foreign key to the applied discount.
++- UserProfile exists in ORM, but no profile-management HTTP endpoint is present.
++- Product/order prices use Numeric(10,2) and Decimal arithmetic in order entities. Discount fields and several output schemas are still floats; avoid claiming end-to-end exact monetary representation.
++- Foreign keys define intended cascades/set-null; SQLite FK enforcement must be verified/configured before relying on them in deployment.
++
++## SQL vs Qdrant
++
++| Store | Source / point identity | Purpose |
++| --- | --- | --- |
++| SQLite or PostgreSQL | SQL IDs and relationships | Authoritative state |
++| Product Qdrant collection | Point ID equals product.id | Derived semantic ranking, payload has text_hash and embedding_model |
++| Knowledge Qdrant collection | UUID5 of chunk_id | Derived policy search, payload includes section, source, text, hashes and model |
++| Markdown files | filename and heading position | Source of policy evidence |
++
++Both collections are rebuildable; do not treat them as financial or inventory records. See [indexing](ai/10-indexing.md).
++
++## Transaction boundaries
++
++`get_db_session()` yields an AsyncSession; commits remaining work on success, rolls back on exception and closes. Repositories often call commit earlier. Catalog CRUD commits before publishing vector events. Checkout claim acquisition, order creation, claim completion and coupon usage involve separate commits. Within order creation, conditional stock decrements, cart deletions and order items commit together. Cancellation conditionally updates state and restocks in one commit.
++
++A SQL transaction cannot automatically undo an external payment or vector write. Present mock payment flow needs real-provider reconciliation, reservation/compensation, reliable outbox and concurrency hardening before production.
++
++## Migrations
++
++[alembic/env.py](../alembic/env.py) loads ORM metadata; [alembic/versions](../alembic/versions/) contains schema history. Run `alembic upgrade head`, not individual migration scripts. Current head removes checkout preview records. For a new model change:
++
++```powershell
++alembic revision --autogenerate -m "describe schema change"
++# Review the generated upgrade/downgrade and test against a disposable database
++alembic upgrade head
++alembic current
++```
++
++Tests create tables from ORM metadata in memory, so migration correctness needs an additional migration smoke test on a clean database and upgrade path.
+diff --git a/docs/15-api-reference.md b/docs/15-api-reference.md
+new file mode 100644
+index 0000000..332159c
+--- /dev/null
++++ b/docs/15-api-reference.md
+@@ -0,0 +1,115 @@
++# 15. HTTP API reference
++
++[Guide index](README.md)
++
++Default base URL is http://127.0.0.1:8000/api/v1. App root is GET / (outside prefix), Swagger at /docs, OpenAPI at /api/v1/openapi.json. All endpoints use current routers and Pydantic schemas; Swagger is authoritative for exact validation.
++
++Auth: Public = no token, User = active access token in Authorization: Bearer, Admin = user with is_admin flag. Refresh/logout use the refresh cookie. The auth signup does not grant admin privileges.
++
++## Endpoints
++
++| Method | Path (relative to /api/v1) | Auth | Request / response |
++| --- | --- | --- | --- |
++| POST | /auth/register | Public | UserCreate email/password -> UserOut (201) |
++| POST | /auth/login | Public | OAuth2 form username=email/password -> access token + refresh cookie |
++| POST | /auth/refresh | Cookie | refresh_token cookie -> new access token |
++| GET | /auth/me | User | UserOut |
++| POST | /auth/addresses | User | AddressCreate -> AddressOut (201) |
++| GET | /auth/addresses | User | list AddressOut |
++| POST | /auth/logout | Cookie optional | revoke present refresh token, clear cookie |
++| POST | /auth/logout/all | User | revoke all user's refresh tokens |
++| POST | /catalog/categories | Admin | CategoryCreate -> CategoryOut (201) |
++| GET | /catalog/categories | Public | list CategoryOut |
++| GET | /catalog/categories/{slug} | Public | CategoryDetailOut + products |
++| POST | /catalog/products | Admin | ProductCreate -> ProductOut (201) |
++| GET | /catalog/products | Public | filters, sort/page/limit -> list ProductOut |
++| PUT | /catalog/products/{product_id} | Admin | ProductUpdate (supplied fields) -> ProductOut |
++| DELETE | /catalog/products/{product_id} | Admin | no content (204) |
++| GET | /catalog/products/{slug} | Public | ProductDetailOut |
++| GET | /catalog/semantic-search | Public | q, brand, category_slug, price bounds, stock, limit, min_score -> list SemanticSearchHit |
++| GET | /catalog/hybrid-search | Public | same except min_score -> list HybridSearchHit |
++| GET | /catalog/reranked-search | Public | same except min_score -> list RerankedSearchHit |
++| GET | /orders/cart | User | CartOut (may create empty cart) |
++| POST | /orders/cart/items | User | CartItemCreate -> CartOut |
++| PUT | /orders/cart/items/{item_id} | User | new_quantity query parameter -> CartOut |
++| DELETE | /orders/cart/items/{item_id} | User | CartOut |
++| POST | /orders/checkout | User | OrderCreate + Idempotency-Key header -> OrderOut (201) |
++| GET | /orders/history | User | list OrderOut owned by user |
++| GET | /orders/history/{order_tracking_id} | User | OrderOut owned by user |
++| POST | /orders/history/{order_tracking_id}/cancel | User | cancelled or replayed OrderOut |
++| PATCH | /orders/admin/{order_tracking_id}/status | Admin | OrderStatusUpdate -> OrderOut |
++| GET | /discounts/ | Public | list active DiscountOut |
++| POST | /discounts/ | Admin | DiscountCreate -> DiscountOut (201) |
++| POST | /ai/chat | User | ChatRequest -> reply (not grounded) |
++| POST | /ai/rag | User | ChatRequest -> RAGResponse (product) |
++| POST | /ai/document-rag | User | ChatRequest -> DocumentRAGResponse (policy) |
++
++## Practical dev workflow
++
++All example requests are for a disposable local database. Use Swagger "Authorize" with the username/email and password from registration or use returned access token. Do not place actual JWT/refresh cookie in saved docs/screenshots. For admin examples, use an existing authorized development admin; signup creates regular user by default.
++
++### Register and login
++
++POST /auth/register:
++```json
++{"email":"learner@example.invalid","password":"local-example-password"}
++```
++
++POST /auth/login sends application/x-www-form-urlencoded:
++```text
++username=learner@example.invalid&password=local-example-password
++```
++
++Refresh cookie valid seven days while access token effective ten minutes. Refresh via cookie or login again if needed. POST /auth/addresses:
++```json
++{"full_name":"Demo User","phone_number":"0000000000","street_address":"10 Example Road","city":"Demo City","state":"Demo State","postal_code":"000000","country":"India","is_default":true}
++```
++
++### Catalog
++
++POST /catalog/categories (admin):
++```json
++{"name":"Practice Laptops","slug":"practice-laptops"}
++```
++Use returned category ID in POST /catalog/products:
++```json
++{"name":"Demo Notebook","slug":"demo-notebook","description":"Laptop for coding","brand":"Demo","price":52000,"stock":3,"is_available":true,"attributes":{"RAM":"16GB"},"category_id":1}
++```
++Replace example category_id with actual ID. ProductCreate validates slug and price/stock; ProductUpdate supports a subset of editable fields. GET /catalog/products?category_slug=practice-laptops&max_price=60000&attr_key=RAM&attr_value=16GB. Regular listing defaults to page=1, limit=10, in_stock_only=false. AI searches default limit=5 and stock only=true, range 1..50. See [catalog](backend/05-catalog.md) and [search](ai/11-product-search.md).
++
++### Cart, discount, checkout
++
++POST /discounts/ (admin):
++```json
++{"code":"DEMO10","discount_type":"percentage","value":10,"max_cap":500,"min_order_amount":1000,"max_uses":10}
++```
++
++POST /orders/cart/items (user):
++```json
++{"product_id":1,"quantity":1}
++```
++Use real product ID. PUT /orders/cart/items/{item_id}?new_quantity=2, where item_id is cart item ID, not product ID. POST /orders/checkout, include header Idempotency-Key: demo-order-001:
++```json
++{"address_id":1,"payment_method":"cod","coupon_code":"DEMO10"}
++```
++Use actual owned address. Repeat same request with same idempotency key to verify same order returned; use new key for new intent. Omitting coupon_code picks best offer. All gateways are simulations. To cancel, use returned public order_id as order_tracking_id not internal numeric ID. Admin may patch status e.g. {"new_status":"Shipped"} only for allowed transition.
++
++### AI
++
++Start Ollama, index both collections before testing. Set header Authorization: Bearer with your own valid token in Swagger.
++
++POST /ai/rag:
++```json
++{"message":"Recommend an HP laptop under 80000"}
++```
++
++POST /ai/document-rag:
++```json
++{"message":"Can I return a laptop without the original packaging and how long is the refund?"}
++```
++
++GET /catalog/hybrid-search?q=RTX%204050&max_price=80000 or semantic-search/reranked-search variants. These search GETs need no generative model.
++
++## Errors to recognize
++
++422 invalid input/schema/header. 401 authentication or refresh failure, 403 authorization or disabled account, 404 missing/unauthorized-by-query resources; 400 domain rule or bad coupon; 402 checkout payment failure; 409 idempotency conflict/in-progress or concurrent cancellation change; 502 unsuccessful refund; 503 AI dependency/index/runtime failure. Some uncaught repository/validation exceptions currently surface as 500; use server logs to debug and normalize errors in future. Do not return raw stack traces or secrets to clients. See [testing](16-testing-evaluation.md).
+diff --git a/docs/16-testing-evaluation.md b/docs/16-testing-evaluation.md
+new file mode 100644
+index 0000000..ce9f5ef
+--- /dev/null
++++ b/docs/16-testing-evaluation.md
+@@ -0,0 +1,91 @@
++# 16. Testing, experiments and evaluation
++
++[Guide index](README.md)
++
++## Automated tests
++
++Use `python -m pytest -q` from the repository root. [tests/conftest.py](../tests/conftest.py) uses SQLite in-memory StaticPool, creates/drops ORM tables per test, overrides get_db_session and (for selected fixtures) get_current_user. httpx ASGITransport calls FastAPI without starting an HTTP server. An autouse fixture creates in-memory Qdrant and injects three-dimensional FakeEmbeddingModel; it closes client. No actual model download or Ollama generation is required for these tests.
++
++```mermaid
++flowchart LR
++    Tests[pytest] --> Client[httpx AsyncClient + ASGITransport]
++    Client --> API[FastAPI]
++    API --> Override[dependency overrides]
++    Override --> DB[(In-memory SQLite)]
++    API --> AI[AI services]
++    AI --> Fake[Fake embedding or injected LLM]
++    AI --> Q[(In-memory Qdrant)]
++```
++
++| Test file | Main properties |
++| --- | --- |
++| [test_auth.py](../tests/test_auth.py) | registration, duplicate email, login, disabled user |
++| [test_catalog_cart.py](../tests/test_catalog_cart.py) | catalog CRUD/filtering/events, admin, claims/replay, state and cancellation |
++| [test_semantic_search.py](../tests/test_semantic_search.py) | stable semantic text, live SQL filter, events, deletion/reconciliation, min_score, invalid search, 503 |
++| [test_retrieval.py](../tests/test_retrieval.py) | tokenization, BM25, RRF, metrics |
++| [test_document_retrieval.py](../tests/test_document_retrieval.py) | planner, independent groups, original retained, fallback, no uncalibrated threshold, expansion failures, trace, incremental chunks |
++| [test_ai_architecture.py](../tests/test_ai_architecture.py) | shared resources, factory instantiation, injected strategy, optional product reranking, chunk IDs |
++
++These tests verify control flow and local integration, **not actual embedding relevance, LLM faithfulness, provider reliability or production concurrency**. Also test real migrations separately and real providers in an isolated environment if implemented.
++
++## Product retrieval evaluation
++
++[search_eval_data.json](../evaluation/search_eval_data.json) stores question, filter objects and manually assigned relevant product IDs with graded relevance. It is separate from SQL because it is ground truth (expected answers), not a second product catalog. Pin the catalog snapshot and verify IDs match before benchmarking. Run against a seeded/reconciled API:
++```powershell
++python -m evaluation.evaluate_search
++```
++[evaluate_search.py](../evaluation/evaluate_search.py) calls semantic, hybrid and reranked APIs and reconstructs BM25 ranks from hybrid's keyword_rank field (request limit 50, checks for gaps/truncation; not a dedicated lexical endpoint). It calculates averages at K=5.
++
++```mermaid
++flowchart TD
++    Labels[Labeled query + filters + relevance grades] --> Run[Same queries per method]
++    Run --> Dense[Semantic]
++    Run --> Lex[BM25 reconstructed]
++    Run --> Hybrid[Hybrid]
++    Run --> Rank[Reranked]
++    Dense --> Met[Compare IDs and grades]
++    Lex --> Met
++    Hybrid --> Met
++    Rank --> Met
++    Labels --> Met
++    Met --> Report[Per query + macro-average metrics]
++```
++
++[metrics.py](../evaluation/metrics.py):
++
++| Metric | Question answered |
++| --- | --- |
++| Precision@K | How many of K slots contain relevant results? denominator K even when fewer are returned |
++| Recall@K | What fraction of known relevant products were found? |
++| RR@K / MRR@K | Reciprocal rank of first relevant result / average over queries |
++| Hit@K | Does any relevant result appear? |
++| NDCG@K | Do higher graded relevant results rank earlier relative to ideal ranking? |
++
++Example: 5 returned slots, only 2 of the 3 relevant products found -> precision 2/5, recall 2/3. If first relevant is rank 2, RR=1/2, Hit=1; NDCG also reflects grades. Functions assume unique returned IDs. Queries with no relevant ground-truth IDs yield recall/NDCG zero by implementation; track no-answer queries separately.
++
++The earlier four-query experiment found all four methods Precision@5=0.30, Recall/MRR/Hit/NDCG=1.00. This small dataset has ceiling effects; it does not prove hybrid or reranking improves retrieval. Evaluator BM25 reconstruction is reliable only when the needed lexical ranks survive the hybrid output. A fair larger benchmark should retrieve lexical results directly, include ambiguous wording, exact specs, multiple intents, no matches, hard filters (measure violations), graded relevance and latency/cost. Split tuning and held-out cases.
++
++## Document retrieval and generation evaluation (future work)
++
++Use a separate labeled dataset with question, expected evidence chunk/file+section, answerable flag and expected material facts. Include multi-requirement, paraphrase, unsupported policy and malicious instruction-in-document cases.
++
++- Retrieval metrics: chunk recall, coverage of independent requirements, MRR/NDCG where relevance grades exist; record effective strategy, search counts and latency.
++- Generation metrics: evidence faithfulness, completeness, answer relevance, citation validity/support, correct abstention. Use manual review or evaluated judges, not only exact answer string.
++- Compare direct, decomposition, MQ, reranker off/on on identical corpus; HyDE when integrated. Tune fallback threshold on calibration data and test held out. Track token usage/LLM calls. No validated improvement claim until measured.
++
++## Debug recipe
++
++| Symptom | Inspect |
++| --- | --- |
++| 503 from /ai/rag | API traceback, Ollama running/model available, query schema, catalog/index initialization |
++| 503 from /ai/document-rag | knowledge indexed, Qdrant directory ownership, LLM timeout/validation, collection/model match |
++| ReadTimeout from Ollama | local inference/model load, 60s adapter timeout vs smoke script 300s, resource pressure; consider bounded configurable timeout |
++| Qdrant local storage lock | stop API before running scripts; one local process, separate server for multiple workers |
++| Slow first request | model lazy loading/HF download, reranker first-use, Ollama cold start |
++| Price/stock mismatch | catalog filters and SQL product data, not vector payload |
++| Missing document requirement | inspect retrieval.trace.search_queries, group candidates, decomposition and rerank per group |
++| Repeated/uncited fact | inspect actual source content and generation prompt; citation presence is not faithfulness |
++| Embedding changed dimension | use appropriate new collections and reindex both |
++| Logging or security | redact secrets/tokens, addresses and private order data from logs; do not circulate full real curl headers |
++
++Use [config](01-setup.md) for local settings. The docs describe behavior, not substitutes for tests.
+diff --git a/docs/17-design-decisions.md b/docs/17-design-decisions.md
+new file mode 100644
+index 0000000..e9cdb1a
+--- /dev/null
++++ b/docs/17-design-decisions.md
+@@ -0,0 +1,80 @@
++# 17. Design decisions, trade-offs and roadmap
++
++[Guide index](README.md)
++
++## Pattern reference with real locations
++
++| Pattern / concept | Present implementation | Why | Simpler / alternative |
++| --- | --- | --- | --- |
++| Repository + data mapper | auth/catalog/orders/discounts repository.py, entity mappers | isolate SQL row access | direct ORM in tiny CRUD prototype |
++| Dependency injection | core/dependencies.py, FastAPI Depends | substitute repos/services and request-scoped session | explicit manual wiring in script |
++| Strategy | discounts/strategies.py, payments/strategies.py, ai/retrieval/documents | algorithms share interface | functions for a fixed tiny set |
++| Factory | discount/payment/state factories, document factory | create object without caller knowing concrete class | constructor/direct mapping when no dependency |
++| Registry | class-level registries, STRATEGY_REGISTRY dict | extend named choices without branching factory | simple if/else when only two stable choices |
++| State | orders/states.py | validate transitions by current state | transition table for simple finite workflow |
++| Facade | OrderService.checkout, RAG services | coordinate multistep business flow | direct calls for small/one-step operation |
++| Observer | core/events.py and subscribers | separate emitter from indexing/notifications | direct call or durable outbox / broker |
++| Prototype / Builder | notifications/invoice.py | clone template, construct text in steps | dataclass constructor / template engine |
++| Decorator | notifications/decorators.py | compose notification behavior | list of notifier functions |
++| Adapter-like boundary | OllamaClient, mock payment gateways | isolate API/provider differences | use a single concrete provider directly |
++| Lazy process cache | vector_store.py, product_index.py, reranker.py | avoid per-query model initialization | startup preload for predictable first-request latency |
++
++The architecture is SOLID-inspired: responsibility separated, extensions use interfaces/registries, dependency injection enables test substitution. It does not perfectly follow every SOLID rule (e.g. services depend on framework DTOs; repository implementations commit and expose concrete behavior). Avoid adding unnecessary factories or wrappers solely to name patterns.
++
++## RAG techniques and current maturity
++
++| Technique | Status | Choose when |
++| --- | --- | --- |
++| SQL filter | implemented | Exact price, availability, ownership, known fields |
++| BM25 | products | Exact rare tokens/model names |
++| Dense search | products + docs | Semantic meaning, paraphrases |
++| Hybrid + RRF | products | Mix dense and lexical ranking |
++| Cross-encoder rerank | products + docs optional | Improve order of candidates already recalled |
++| Structure-aware chunking | Markdown policies | Preserve short headings/sections and citations |
++| Incremental indexing | product events + document script | Avoid recomputing unchanged content |
++| Structured query understanding | product RAG | Extract hard constraints from language |
++| Direct | document RAG | Single specific requirement, low search cost |
++| Decomposition | document RAG | Multiple independent requirements; preserve coverage |
++| Multi-query | document RAG | Single requirement expressed in varied vocabulary |
++| Adaptive selection + bounded fallback | document RAG | Choose approach dynamically before retrieval and retry weak/empty direct once |
++| HyDE | prior experiment, not registered | Document-style hypothetical text may help query/document wording mismatch; validate before integrating |
++| Context compression | not implemented | Large/noisy context; risk losing conditions |
++| Evidence correction and generation verification | not implemented | Detect irrelevant, incomplete or unsupported evidence |
++| Agent tool loop / memory / multi-agent | not implemented | Multi-step user tasks requiring actions/results |
++
++Advanced RAG describes retrieval/augmentation improvements; adaptive means strategy changes based on question/results. Our adaptive fallback is a simple heuristic, not evidence that the system implements the full named Adaptive-RAG research architecture. Reranking reorders; compression reduces context content or number of tokens. A high similarity score is not proof of relevance; low score not always irrelevant. HyDE text is an artificial search representation, never policy evidence. Corrective retrieval evaluates evidence and chooses correction/abstention; Self-RAG refers to a trained reflection-token approach, not merely asking the same LLM to critique.
++
++## Next learning and implementation order
++
++Complete each concept with an example, compare alternatives and choose based on need. Learn first; then change a small testable component, integrate and measure.
++
++1. HyDE vs query rewrite vs MQ vs decomposition: generate hypothetical text for one requirement, evaluate as a forced optional strategy, test original intent and fallbacks. Register after selecting interface, never introduce generated evidence.
++2. Context selection/compression: test rerank + smaller top-k, extractive span selection, then consider LLM summarization if needed. Preserve source IDs and caveats; compare recall, answer quality/tokens and latency.
++3. Corrective retrieval: evaluate evidence coverage, retry bounded strategy if insufficient, abstain when no support. Compare cosine threshold, cross-encoder, structured verifier and human labels.
++4. RAG evaluation: increase dataset diversity; evaluate retrieval independently from generation, measure citation support, faithfulness, completeness, latency/cost and negative cases.
++5. RAG guardrails: untrusted retrieved text, schema validation, tool/data authorization, bounded prompt inputs, output checks, sensitive-data protection.
++6. Agentic layer: explicit typed tool contracts around existing deterministic services, controlled loop/stop limits, state, conversational context and memory, confirmation before mutations, idempotency/recovery, tracing, orchestration comparisons. Introduce more than one agent only when responsibilities measurably benefit.
++
++## Production readiness (not implemented claims)
++
++- Replace simulations with real sandbox-tested payment/notification adapters and durable provider references.
++- Add inventory reservation / quote consistency, stronger checkout cancellation race and reconciliation, atomic usage rules, durable event outbox.
++- Ensure HTTPS, protected signing secrets, revocable sessions and input/output/log privacy, API rate limits, clear errors.
++- Optimize SQL query pagination, BM25 corpus/indexing, use separate Qdrant server when deployment needs concurrency; review vector model/index migration and authorized data access.
++- Validate AI grounding, prompt-injection resistance, routing accuracy, abstention, latency/cost and model lifecycle against real datasets.
++- Add migration/integration tests and a deployment plan, observability and health checks. Do not call prototype production-ready without these.
++
++## Interview review questions
++
++- Why SQL for current stock and Qdrant for semantic ranking? How do IDs reconnect them?
++- Why hash semantic content? Who calls upsert on update, and how are stale points repaired?
++- Why not directly add BM25 and cosine scores? What does RRF reward? What can't a reranker recover?
++- What is the difference between an embedding model, a cross-encoder and an LLM? How do lazy resource caches behave across processes?
++- Explain the planner, factory, registry, strategy, backend and pipeline call order using one question.
++- Why decomposition has multiple groups, MQ one group; why pass initial_candidates to fallback?
++- When can retrieval results be empty, irrelevant or incomplete? How to measure each?
++- What is the actual authorization boundary for an order, coupon and product mutation?
++- Explain checkout idempotency vs exactly-once payment, and why an external provider isn't rolled back by SQL.
++- Why use a modular monolith and when move to queue/service boundaries?
++
++A good interview answer ties the concept to an actual method and explains the trade-off and limitation, rather than claiming every pattern is necessary.
+diff --git a/docs/README.md b/docs/README.md
+new file mode 100644
+index 0000000..8933531
+--- /dev/null
++++ b/docs/README.md
+@@ -0,0 +1,39 @@
++# Developer guide: Agentic E-commerce Platform
++
++This is a code-oriented guide to the modular FastAPI backend and its read-only advanced RAG system. Follow the chapters in order to rebuild the application or trace an existing request. Every diagram describes the implementation at the simplified retrieval-factory milestone, not a planned production architecture.
++
++## Reading map
++
++| Chapter | What you will understand |
++| --- | --- |
++| [01. Setup and reconstruction](01-setup.md) | Dependencies, migrations, data, configuration, how to build the project in stages |
++| [02. System architecture](02-architecture.md) | Module boundaries, dependency injection, objects and request lifetimes, technology choices |
++| [03. Database](03-database.md) | ER diagram, tables, SQL vs vectors, transactions and idempotency |
++| [04. Authentication](backend/04-auth.md) | Registration, login, tokens, addresses, permissions |
++| [05. Catalog](backend/05-catalog.md) | CRUD, filters, products, events |
++| [06. Cart and orders](backend/06-orders.md) | Cart, checkout, concurrency, cancellation, state machine |
++| [07. Discounts and payments](backend/07-discounts-payments.md) | Strategy, registry, factory, calculations, mock gateways |
++| [08. Events and notifications](backend/08-events-notifications.md) | Observer, invoice prototype/builder, notifier decorators |
++| [09. AI overview and model lifecycle](ai/09-ai-architecture.md) | LLM vs embeddings vs cross-encoder, lazy loading, structured outputs |
++| [10. Indexing and ingestion](ai/10-indexing.md) | Product and document embeddings, hashing, stable IDs, synchronization |
++| [11. Product search](ai/11-product-search.md) | SQL filtering, dense search, BM25, RRF, cross-encoder |
++| [12. Product RAG](ai/12-product-rag.md) | Query understanding, hard constraints, grounded generation |
++| [13. Document retrieval](ai/13-document-retrieval.md) | Strategy/factory/registry, direct/decomposition/multi-query, fallback and groups |
++| [14. Document RAG](ai/14-document-rag.md) | Augmentation, citations, generation, trace, limitations |
++| [15. API reference](15-api-reference.md) | Every current HTTP endpoint, authentication, example requests |
++| [16. Testing and evaluation](16-testing-evaluation.md) | Tests, metrics, experiments, debugging |
++| [17. Design decisions and roadmap](17-design-decisions.md) | Patterns and trade-offs, remaining reliability and agentic work |
++
++## Present scope
++
++- SQL owns account, catalog, inventory, discount and order data.
++- Qdrant holds derived product and Markdown policy vectors in separate collections.
++- Product and document RAG are **read-only** assistants, not autonomous transaction agents. No agent tool execution loop, conversation memory, or multi-agent orchestration is implemented.
++- Document RAG supports direct, decomposition and multi-query retrieval plus bounded adaptive fallback. HyDE has been explored separately; it is not a registered runtime strategy at this milestone.
++- Stripe/Razorpay and notifications are local simulations. Do not interpret their success messages as real charges, refunds or delivery receipts.
++
++## How to use this guide
++
++Use GitHub's Mermaid rendering to inspect the diagrams; the source is editable text. Each chapter gives exact relative source paths and method names. Open the linked code alongside the explanation. Run examples from the repository root against a disposable development database. The implementation and OpenAPI schema are authoritative if documentation and code diverge.
++
++When altering a service, update its chapter, corresponding diagrams, configuration/API reference and tests in the same change. Distinguish implemented behavior from proposals and experiments.
+diff --git a/docs/ai/09-ai-architecture.md b/docs/ai/09-ai-architecture.md
+new file mode 100644
+index 0000000..974bead
+--- /dev/null
++++ b/docs/ai/09-ai-architecture.md
+@@ -0,0 +1,116 @@
++# 09. AI architecture and model lifecycle
++
++[Guide index](../README.md)
++
++## What each model does
++
++| Model | Code | Input -> output | Lifetime |
++| --- | --- | --- | --- |
++| SentenceTransformer all-MiniLM-L6-v2 | indexing/embeddings.py | text -> normalized dense 384-dimensional vector (default model) | lazy shared per Python process |
++| CrossEncoder ms-marco-MiniLM-L6-v2 | ranking/reranker.py | (query, candidate text) -> relevance score | separate lazy shared per process, optional |
++| Qwen2.5:7b via Ollama | llm/client.py | message list -> generated string; optional schema for structured response | Ollama owns model weights; requests use adapter |
++
++Retrieval similarity compares independently encoded query and document vectors (bi-encoder). Cross-encoder jointly reads pairs; more computation per candidate but potentially better ordering. Qwen generative model predicts tokens; it does not know live inventory or internal policy unless we supply them. None of these is trained or fine-tuned by this application.
++
++```mermaid
++flowchart TD
++    HTTP[AI / Catalog routers] --> Product[ProductRAGService]
++    HTTP --> Doc[DocumentRAGService]
++    HTTP --> Plain[Standalone chat]
++    HTTP --> PSearch[Product retrieval services]
++    Product --> QP[Product query understanding]
++    QP --> Client[OllamaClient]
++    Product --> PSearch
++    Doc --> Pipeline[DocumentRetrievalPipeline]
++    Pipeline --> Planner[Selector and LLM planner / expansion]
++    Planner --> Client
++    Pipeline --> Backend[DocumentSearchBackend]
++    PSearch --> PI[QdrantSemanticIndex]
++    Backend --> KI[knowledge_index.search_documents]
++    PI --> Shared[VectorResources]
++    KI --> Shared
++    Shared --> M[SentenceTransformer]
++    Shared --> Q[(Qdrant collections)]
++    PSearch --> Cross[CrossEncoder cache]
++    Backend --> Cross
++    Product --> Client
++    Doc --> Client
++    Plain --> Client
++    Client --> Ollama[Ollama generation service]
++```
++
++## Files and responsibility
++
++| Package | Purpose |
++| --- | --- |
++| [router.py](../../app/ai/router.py), [schemas.py](../../app/ai/schemas.py) | request and response Pydantic contracts, authenticated AI routes |
++| [llm/](../../app/ai/llm/) | HTTP generation adapter and prompts |
++| [indexing/](../../app/ai/indexing/) | shared resources, vector reads/writes, event subscribers |
++| [ingestion/](../../app/ai/ingestion/) | Markdown loader and chunker |
++| [query/](../../app/ai/query/) | product structured constraints, document planner and multi-query variations |
++| [retrieval/products/](../../app/ai/retrieval/products/) | semantic, keyword, hybrid, reranked search |
++| [retrieval/documents/](../../app/ai/retrieval/documents/) | strategy objects, selection, creation, shared backend, orchestration |
++| [ranking/](../../app/ai/ranking/) | reusable RRF, cross-encoder |
++| [rag/](../../app/ai/rag/) | product and document context construction, answer generation |
++
++## Lazy resources: index vs model vs client
++
++Read [vector_store.py](../../app/ai/indexing/vector_store.py), [embeddings.py](../../app/ai/indexing/embeddings.py), [product_index.py](../../app/ai/indexing/product_index.py).
++
++```mermaid
++classDiagram
++    class VectorResources {
++      +model
++      +client
++      +model_name
++      +lock
++    }
++    class QdrantSemanticIndex {
++      +resources
++      +collection
++      +ensure_collection()
++      +upsert(products)
++      +reconcile(products)
++      +search(query, allowed_ids, limit)
++      +delete(product_id)
++    }
++    QdrantSemanticIndex --> VectorResources : holds reference
++    VectorResources --> SentenceTransformer
++    VectorResources --> QdrantClient
++    VectorResources --> RLock
++```
++
++An index in our code is a wrapper object providing domain-oriented indexing/search operations, not the embedding model or Qdrant collection itself. Qdrant also uses "index" to refer to its internal search structure; don't confuse these meanings.
++
++```mermaid
++sequenceDiagram
++    participant X as First product search
++    participant I as product_index.get_index
++    participant V as vector_store.get_vector_resources
++    participant R as VectorResources
++    participant M as SentenceTransformer
++    participant Q as QdrantClient
++    X->>I: get_index()
++    I->>V: get_vector_resources()
++    V->>R: construct once under resource lock
++    R->>M: load configured model
++    R->>Q: open configured client
++    V-->>I: cached resources
++    I-->>X: cached QdrantSemanticIndex
++    participant D as Later document search
++    D->>V: get_vector_resources()
++    V-->>D: same resources in this process
++    Note over X,D: model.encode is performed for new queries; model weights are not reloaded
++```
++
++Lazy model loading avoids startup cost and model download during import. A reentrant lock protects shared encode/store operations and allows nested product reconcile -> upsert. Model and Qdrant client caches are not shared across processes. A CLI run starts its own process; separate script invocations can load weights again. Reranker has separate cache and first-use load; locks protect initialization, not all concurrent cross-encoder predictions. Local Qdrant disk directory cannot be opened by multiple clients concurrently across processes.
++
++## Generative LLM adapter
++
++[client.py](../../app/ai/llm/client.py) constructs payload of model, messages, stream=False, keep_alive="30m", temperature=0, optional format=schema; POSTs /api/chat using httpx.AsyncClient(timeout=60 in this snapshot). Returns message.content string; checks HTTP status and content type. It creates a new HTTP client per chat; Ollama may keep model in memory across requests. It does not maintain conversation history.
++
++Structured query generation passes `Model.model_json_schema()` and validates `Model.model_validate_json(content)`. Schema constraints are not fact verification; extraction can still be semantically wrong. Temperature zero favors stability, not guaranteed determinism or truth.
++
++Why separate adapter? To change hosting/model API with fewer changes to retrieval. Hosted LLM could avoid local GPU requirements but adds provider cost/privacy/network concerns; alternative local runtimes need compatibility with schema output. Reuse a shared HTTP client with lifecycle management if measuring connection overhead. Configuration changes require restart. Review server logs on HTTP 503, not expose raw prompts/tokens.
++
++See [indexing](10-indexing.md), [product RAG](12-product-rag.md), [document RAG](14-document-rag.md).
+diff --git a/docs/ai/10-indexing.md b/docs/ai/10-indexing.md
+new file mode 100644
+index 0000000..2f812bf
+--- /dev/null
++++ b/docs/ai/10-indexing.md
+@@ -0,0 +1,140 @@
++# 10. Embedding and indexing: product and policy
++
++[Guide index](../README.md)
++
++Indexing prepares searchable vectors before retrieval. An embedding is a numerical representation of text. Normalized MiniLM vectors are searched with cosine similarity. Query embeddings are generated on each search; document/product embeddings are reused.
++
++## Product indexing
++
++[product_index.py](../../app/ai/indexing/product_index.py) exposes product_text, QdrantSemanticIndex, get_index. Text includes name, brand, description, and sorted-key attribute JSON when present. Excludes price, stock, slug, image and category metadata. One product = one point, SQL product ID as Qdrant ID. Structured product records are already individual units, not long documents needing chunking.
++
++```mermaid
++flowchart TD
++    SQL[(SQL catalog)] -->|reindex command| R[reconcile products]
++    Event[product_upserted event] --> U[upsert]
++    R --> U
++    U --> T[product_text]
++    T --> H[SHA-256 hash]
++    U --> Old[Retrieve existing point payload]
++    H --> Test{New hash or model?}
++    Old --> Test
++    Test -->|Yes| Model[model.encode changed texts in batch]
++    Model --> Store[Qdrant upsert same IDs]
++    Test -->|No| Skip[Skip embedding]
++    R --> Stale[Scroll and delete orphan IDs]
++    Deletion[product_deleted event] --> Del[Delete point by product ID]
++    Store --> Q[(Product collection)]
++    Stale --> Q
++    Del --> Q
++```
++
++```mermaid
++sequenceDiagram
++    participant C as CatalogService
++    participant B as EventBus
++    participant H as AI subscriber
++    participant I as QdrantSemanticIndex
++    participant Q as QdrantClient
++    participant M as shared model
++    C->>B: product_upserted after SQL commit
++    B->>H: handle_product_upserted(payload)
++    H->>I: get_index().upsert([payload]) in threadpool
++    I->>Q: ensure_collection; retrieve existing payloads
++    I->>I: product_text + SHA-256, compare model name
++    alt Changed
++        I->>M: encode changed texts (batch_size=32, normalize)
++        M-->>I: vectors
++        I->>Q: upsert PointStruct (ID, vector, hash, model)
++    else Same
++        I-->>H: no new embedding
++    end
++```
++
++ensure_collection validates dimensions and cosine metric; raises on incompatible collection. Upsert returns number embedded. reconcile processes batches of 128, scrolls current points then removes stale IDs; return value counts current SQL products, not changed embeddings. Price/stock update triggers event but unchanged hash skips embedding. Checkout adjusts stock directly; SQL filtering means current stock still controls search without a vector write. Out-of-band semantic SQL updates need reconciliation.
++
++## Document ingestion
++
++| File | Role |
++| --- | --- |
++| [loader.py](../../app/ai/ingestion/loader.py) | load_document reads UTF-8 Markdown |
++| [chunker.py](../../app/ai/ingestion/chunker.py) | chunk_document splits by lines beginning with ## heading |
++| [ingestion/__main__.py](../../app/ai/ingestion/__main__.py) | preview without model loading |
++| [scripts/index_knowledge_base.py](../../scripts/index_knowledge_base.py) | load every top-level *.md in knowledge_base, collect and index |
++| [knowledge_index.py](../../app/ai/indexing/knowledge_index.py) | content_hash, index_chunks, search_documents |
++
++```mermaid
++flowchart TD
++    Docs[knowledge_base/*.md] --> Loader[load_document]
++    Loader --> Chunk[chunk_document]
++    Chunk --> Records[chunk_id, source, section, text]
++    Records --> ID[UUID5 of chunk_id]
++    Records --> Hash[SHA-256 of section + text]
++    ID --> Check[Compare existing payload]
++    Hash --> Check
++    Check --> Changed{Hash or model changed?}
++    Changed -->|Yes| E[Batch encode section plus text]
++    E --> Q[(Knowledge collection)]
++    Changed -->|No| Keep[Keep existing vector]
++    Records --> Stale[Compute current ID set and delete missing points]
++    Stale --> Q
++```
++
++Example input:
++
++```markdown
++# Return and Refund Policy
++
++## Return Eligibility
++
++Electronics can be returned within 7 days of delivery.
++
++## Packaging Requirements
++
++Returned products must include original packaging.
++```
++
++Example logical chunks:
++```json
++[
++  {"chunk_id":"return_policy.md:1","source":"return_policy.md","section":"Return Eligibility","text":"Electronics can be returned within 7 days of delivery."},
++  {"chunk_id":"return_policy.md:2","source":"return_policy.md","section":"Packaging Requirements","text":"Returned products must include original packaging."}
++]
++```
++
++Qdrant point IDs are deterministic UUID5 from these source-position IDs, so an update replaces a point instead of duplicating it. Heading and content are embedded together, giving heading context. Actual payload keeps source and text for answer generation. A changed heading/text or embedding model triggers encode; old IDs not in current set deleted. Inserting or reordering sections can change position-based IDs and require many updates. Empty total chunk input is rejected to avoid wiping an index accidentally. Updating a file currently **does not fire a document event**; rerun script with API stopped in local mode.
++
++```mermaid
++sequenceDiagram
++    actor D as Developer
++    participant J as index_knowledge_base.main
++    participant L as Loader / Chunker
++    participant K as index_chunks
++    participant V as VectorResources
++    participant Q as QdrantClient
++    D->>J: python -m scripts.index_knowledge_base
++    J->>L: load and split all Markdown
++    L-->>J: chunks
++    J->>K: index_chunks(all_chunks)
++    K->>V: get_vector_resources
++    K->>Q: create/validate collection and scroll existing
++    K->>K: compare IDs, hashes and model names
++    K->>V: encode changed texts
++    K->>Q: upsert changed, delete stale
++    K-->>D: total, embedded, unchanged, deleted
++```
++
++## Search and alternatives
++
++[search_documents](../../app/ai/indexing/knowledge_index.py) reads only the knowledge collection and model-name-matching points, embeds query, returns full payload plus float score. Product index search restricts to SQL-approved IDs and model and returns only IDs/scores. Both use shared normalized embeddings.
++
++Current Markdown heading chunking avoids cutting short policy sections. Token/recursive splitting, overlap, semantic chunking or parent-child retrieval may help long heterogeneous documents. Current parser discards preamble before first ##, does not read PDFs/OCR or cap section token length. Add these only if actual data requires them.
++
++A full-scan local Qdrant prototype is fine for small catalogs. Server-scale search may use HNSW approximate nearest neighbor; don't claim production ANN usage from this local test. HNSW navigation trades recall for speed; IVF clusters vectors, PQ compresses them; alternatives include pgvector or FAISS. HNSW settings and benchmark are not configured here.
++
++## Updating and troubleshooting
++
++- `python -m scripts.reindex_products` repairs missing/stale products.
++- `python -m app.ai.ingestion` previews policy chunks.
++- `python -m scripts.index_knowledge_base` reconciles policy points.
++- Stop all API processes sharing local QDRANT_PATH first. Do not point product and knowledge to the same collection. For model changes reindex both; for incompatible dimension use new collections rather than deleting old data blindly.
++- `python -m pytest tests/test_semantic_search.py tests/test_document_retrieval.py tests/test_ai_architecture.py -q` checks incremental indexing, model filtering and shared resources.
+diff --git a/docs/ai/11-product-search.md b/docs/ai/11-product-search.md
+new file mode 100644
+index 0000000..a035afa
+--- /dev/null
++++ b/docs/ai/11-product-search.md
+@@ -0,0 +1,119 @@
++# 11. Product search: SQL, dense, BM25, hybrid and reranking
++
++[Guide index](../README.md)
++
++Read [product retrieval](../../app/ai/retrieval/products/) and [ranking](../../app/ai/ranking/). The search routes in [catalog/router.py](../../app/catalog/router.py) are public read-only GETs. All construct SemanticSearchRequest and inject CatalogService. Schema validates query, limits, nonnegative finite price range and semantic score threshold.
++
++## Responsibilities
++
++| Module | Symbol | What returns |
++| --- | --- | --- |
++| semantic.py | SemanticSearchService.search | SemanticSearchHit (live product + cosine score) |
++| keyword.py | tokenize, keyword_search | ordered product IDs |
++| hybrid.py | HybridSearchService.search | HybridSearchHit (product, ranks, RRF score) |
++| reranked.py | RerankedSearchService.search/rerank | RerankedSearchHit (hybrid fields + reranker score/rank) |
++| ranking/fusion.py | reciprocal_rank_fusion | ranked ID/score pairs |
++| ranking/reranker.py | get_reranker_model | cached CrossEncoder instance |
++
++```mermaid
++flowchart TD
++    Q[Query and explicit filters] --> SQL[CatalogService.list_products via SQL]
++    SQL --> Eligible[by_id: available product entities]
++    Eligible --> Dense[MiniLM query + Qdrant allowed IDs]
++    Eligible --> BM[Tokenize catalog and query + BM25]
++    Dense --> RRF[Reciprocal rank fusion]
++    BM --> RRF
++    RRF -->|hybrid endpoint| Result[Map IDs to current ProductOut]
++    RRF -->|reranked endpoint| Rerank[Cross-encoder query/product pairs]
++    Rerank --> Result
++    Dense -->|semantic endpoint only| Result
++```
++
++## Semantic search
++
++```mermaid
++sequenceDiagram
++    actor U as Client
++    participant R as Catalog router
++    participant S as SemanticSearchService
++    participant C as CatalogService
++    participant I as QdrantSemanticIndex
++    participant Q as QdrantClient
++    U->>R: GET /catalog/semantic-search?q=laptop&max_price=80000
++    R->>S: construct(CatalogService), search(request)
++    S->>C: list_products(filters, limit=None)
++    C-->>S: eligible ProductEntity list
++    S->>S: by_id (exclude unavailable)
++    S->>I: search(query, allowed IDs, limit, min_score) in threadpool
++    I->>I: encode query via shared model
++    I->>Q: query_points (allowed IDs and model)
++    Q-->>I: point IDs and cosine scores
++    I-->>S: list of (ID, score)
++    S->>S: map to SQL product fields
++    S-->>U: SemanticSearchHit list
++```
++
++No LLM call. If no eligible rows, returns [] without opening model. Product index does not decide prices. Cosine direction similarity (normalized vectors) can find related wording beyond exact tokens, but can rank a general laptop above a GPU model. Scores are not probabilities.
++
++## BM25 flow
++
++`keyword_search(query, products, limit)` receives the already SQL-filtered list. It creates one string per product (name, brand, description, attributes), regex tokenizes to lowercase ASCII alphanumeric words, builds BM25Okapi(corpus), tokenizes query, computes scores via get_scores, filters candidates with shared tokens, sorts by score and returns IDs. It does not create Qdrant vectors or use the LLM.
++
++BM25 uses term frequency saturation, inverse document frequency (rare terms often matter more) and length normalization. Exact model name "RTX 4050" can benefit. Corpus is rebuilt for each request, so term frequencies/IDF describe that eligible subset. No standalone BM25 HTTP endpoint; evaluator reconstructs rank from hybrid response. Production options include inverted-index search (OpenSearch/Elasticsearch) or Qdrant sparse vectors.
++
++## Hybrid and RRF
++
++`HybridSearchService(catalog).search(request)` obtains eligible by_id, chooses candidate_limit=min(len(by_id), max(20, limit*4)), retrieves dense and keyword lists (sequential calls inside threadpool), uses reciprocal_rank_fusion([keyword_ranking, semantic_ranking]) and maps top IDs back to SQL entities. Dense search here does not propagate min_score; that feature is exposed through semantic endpoint.
++
++```mermaid
++sequenceDiagram
++    participant S as HybridSearchService
++    participant C as CatalogService
++    participant I as Product index
++    participant K as keyword_search
++    participant F as reciprocal_rank_fusion
++    S->>C: list_products(explicit filters, limit=None)
++    C-->>S: eligible products
++    S->>I: search(query, allowed IDs, candidate_limit)
++    I-->>S: semantic ranking
++    S->>K: keyword_search(query, products, candidate_limit)
++    K-->>S: keyword ranking
++    S->>F: fuse rankings
++    F-->>S: sorted (ID, RRF score)
++    S->>S: build semantic_rank / keyword_rank maps
++    S-->>S: return top HybridSearchHit with live data
++```
++
++RRF combines **positions**, not unlike BM25 and cosine scores. Add 1/(60+rank) for each list containing an ID. Rank begins at 1; missing ID gives no contribution. Example:
++
++| Product | Dense rank | BM25 rank | RRF |
++| --- | --- | --- | --- |
++| HP Victus | 1 | 1 | 0.032787 |
++| Dell Inspiron | 3 | 2 | 0.032002 |
++| Lenovo IdeaPad | 2 | 3 | 0.032002 |
++
++Tie scores use stable ordering; they do not establish relevance. Top-k candidate pool is intentionally larger than final limit, bounded by catalog size. Weighted normalized scoring or learned ranking are alternatives but require calibration or training.
++
++## Cross-encoder reranking
++
++RerankedSearchService constructor creates HybridSearchService(catalog). search clones request with candidate_limit=min(50,max(20,limit*4)), awaits hybrid search, returns [] when no products, else passes candidates to rerank in threadpool.
++
++```mermaid
++sequenceDiagram
++    participant S as RerankedSearchService
++    participant H as HybridSearchService
++    participant M as get_reranker_model
++    participant X as CrossEncoder
++    S->>H: search(candidate_request)
++    H-->>S: hybrid top candidate pool
++    S->>M: get_reranker_model()
++    M-->>S: cached CrossEncoder instance
++    S->>X: predict([(query, product text), ...], batch_size=8)
++    X-->>S: scores
++    S->>S: sort descending, slice original limit
++    S-->>S: RerankedSearchHit plus prior hybrid rank
++```
++
++Product text includes name, description, brand, specifications. Query-candidate pair scores can be negative unbounded logits; higher is better for that ranking, not a calibrated probability. Doesn't rank all catalog items or recover items absent from the hybrid pool. No hard budget calculation by reranker; SQL handles it first. No relevance cutoff by default, so irrelevant products can appear when top-k exceeds relevant set.
++
++Tests: [test_retrieval.py](../../tests/test_retrieval.py), [test_semantic_search.py](../../tests/test_semantic_search.py), and [evaluation](../16-testing-evaluation.md). Tune candidate pool, model and relevance cutoffs based on labeled cases, latency and recall.
+diff --git a/docs/ai/12-product-rag.md b/docs/ai/12-product-rag.md
+new file mode 100644
+index 0000000..b1d3467
+--- /dev/null
++++ b/docs/ai/12-product-rag.md
+@@ -0,0 +1,82 @@
++# 12. Product RAG: structured catalog recommendations
++
++[Guide index](../README.md)
++
++Product RAG is retrieval-augmented answer generation over structured catalog records. It differs from policy document RAG: each product is already one logical record, so no document chunking is needed. The LLM does not have direct database access or execute arbitrary tools.
++
++## Components
++
++- [router.py](../../app/ai/router.py): authenticated POST /api/v1/ai/rag, injected catalog service.
++- [rag/product.py](../../app/ai/rag/product.py): ProductRAGService, understand_query, chat, generate_answer.
++- [query/product_query.py](../../app/ai/query/product_query.py): understand_product_query validates schema-shaped generation.
++- [schemas.py](../../app/ai/schemas.py): ChatRequest, ProductSearchParameters(q, brand, max_price), SemanticSearchRequest, RAGResponse.
++- [llm/prompts.py](../../app/ai/llm/prompts.py): PRODUCT_QUERY_PROMPT and PRODUCT_RAG_PROMPT.
++- [retrieval/products/](../../app/ai/retrieval/products/): hybrid or reranked based on PRODUCT_RAG_USE_RERANKER.
++
++```mermaid
++flowchart TD
++    U[User question] --> L1[LLM query understanding]
++    L1 --> Val[Pydantic validated parameters]
++    Val --> Req[SemanticSearchRequest]
++    Req --> Search[Hybrid or reranked product retrieval]
++    Search --> Empty{Any products?}
++    Empty -->|No| No[Deterministic no matching products answer]
++    Empty -->|Yes| Aug[Original question + selected live product fields]
++    Aug --> L2[LLM grounded answer generation]
++    L2 --> Out[Answer, parameters, products]
++    No --> Out
++```
++
++## Object and call sequence
++
++```mermaid
++sequenceDiagram
++    actor U as User
++    participant R as AI router
++    participant S as ProductRAGService
++    participant Q as understand_product_query
++    participant L as OllamaClient
++    participant H as Hybrid / Reranked service
++    participant C as CatalogService
++    U->>R: POST /ai/rag with message and Bearer
++    R->>S: construct(catalog); chat(message)
++    S->>Q: understand_query(message)
++    Q->>L: chat(messages, ProductSearchParameters schema)
++    L-->>Q: JSON string
++    Q-->>S: validated ProductSearchParameters
++    S->>H: search(SemanticSearchRequest limit=5)
++    H->>C: list_products with brand/budget
++    C-->>H: eligible SQL products
++    H-->>S: ranked live product hits
++    alt Empty results
++        S-->>R: no matching products response
++    else Products found
++        S->>S: generate_answer; build JSON context
++        S->>L: chat(system prompt, original message + products)
++        L-->>S: generated answer string
++        S-->>R: RAGResponse
++    end
++    R-->>U: answer, search_parameters, products
++```
++
++Example:
++```json
++{"message":"Recommend an HP laptop under 80000 and explain its specifications."}
++```
++
++First LLM call should extract `{"q":"laptop","brand":"HP","max_price":80000}`. Explicit manufacturer and max price become backend filters. Soft preference ("preferably HP") belongs in q. Missing constraints become null. Schema validates types, not whether the extraction matches the question.
++
++SQL filters HP and price <= 80,000 (upper bound inclusive), availability and stock; remaining candidates are ranked. A second LLM call receives original question plus ID/name/brand/price/description/attributes/stock of returned candidates, not all catalog or vector scores. If no products, answer is deterministic and no second call.
++
++## Why not tool calling or fine-tuning?
++
++This is a fixed pipeline; Python invokes a known search function regardless of model output. True tool calling would allow selecting a tool via defined name/arguments and agent execution loop. Fine-tuning changes weights; it cannot keep rapidly changing stock correct without data retrieval. RAG keeps live information in SQL and passes only relevant candidate context. Query rules/regex could cheaply parse some budgets/brands but can miss varied natural wording; LLM improves flexibility at extra latency and requires semantic testing.
++
++## Limits
++
++- Only q, brand and max_price extracted. Other desired attributes are soft semantic text; no hard category, RAM, min_price extraction yet.
++- Structured extraction is not a guarantee. Prompt instructions reduce but do not eliminate hallucinations or prompt injection. No automated factual verifier.
++- No tool/action, memory or personal order lookup. Read-only result list is stronger evidence than generated prose. A request for a real payment/cart change should go through authenticated backend actions, not this endpoint.
++- Standalone /ai/chat is not grounded at all.
++
++See [tests/test_ai_architecture.py](../../tests/test_ai_architecture.py) for injected LLM/optional reranker behavior and [evaluation](../16-testing-evaluation.md).
+diff --git a/docs/ai/13-document-retrieval.md b/docs/ai/13-document-retrieval.md
+new file mode 100644
+index 0000000..5da5f8e
+--- /dev/null
++++ b/docs/ai/13-document-retrieval.md
+@@ -0,0 +1,282 @@
++# 13. Document retrieval: from question to final evidence
++
++[Guide index](../README.md)
++
++This chapter follows actual objects, methods and data contracts in [retrieval/documents](../../app/ai/retrieval/documents/). It covers the three registered strategies, not HyDE or agents.
++
++## Architecture and responsibilities
++
++```mermaid
++flowchart TD
++    Service[DocumentRAGService.chat] --> Pipeline[DocumentRetrievalPipeline.retrieve]
++    Pipeline --> Selector[RetrievalStrategySelector.select]
++    Selector --> Planner[plan_document_query via LLM]
++    Selector --> Plan[RetrievalPlan]
++    Pipeline --> Factory[RetrievalStrategyFactory.create]
++    Factory --> Registry[STRATEGY_REGISTRY class map]
++    Factory --> Strategy[Selected RetrievalStrategy object]
++    Strategy --> Direct[Direct]
++    Strategy --> Decomp[Decomposition]
++    Strategy --> MQ[Multi-query]
++    MQ --> Expansion[generate_query_variations via LLM]
++    MQ --> RRF[fuse_document_rankings]
++    Direct --> Backend[DocumentSearchBackend.search]
++    Decomp --> Backend
++    MQ --> Backend
++    Backend --> Knowledge[search_documents]
++    Knowledge --> V[Shared model and Qdrant knowledge collection]
++    Strategy --> Result[RetrievalResult groups + trace]
++    Result --> F[Selector.fallback if initial mode direct]
++    F -->|optional one retry| Factory
++    Result --> Final[Backend.finalize groups]
++    Final --> Rerank[Optional cross-encoder + dedup]
++    Rerank --> Service
++```
++
++| File | Object / function | Responsibility |
++| --- | --- | --- |
++| base.py | RetrievalPlan, RetrievalRequest, CandidateGroup, RetrievalResult; RetrievalStrategy ABC | shared contracts |
++| selector.py | RetrievalStrategySelector.select/fallback | decides strategy, returns plan; never executes retrieval |
++| registry.py | STRATEGY_REGISTRY | mapping name -> class, NOT object |
++| factory.py | RetrievalStrategyFactory.create | creates selected class with shared backend, llm |
++| pipeline.py | DocumentRetrievalPipeline | initializes dependencies, calls selector/factory/strategy, finalizes |
++| direct.py | DirectRetrievalStrategy.retrieve | one original query |
++| decomposition.py | DecompositionStrategy.retrieve | search each independently answerable requirement |
++| multi_query.py | MultiQueryStrategy.retrieve | equivalent phrasings and RRF, reuse initial candidates |
++| backend.py | DocumentSearchBackend.search/candidate_limit/finalize | common search, limit, rerank, dedup |
++| ../../query/decomposition.py (under app/ai) | plan_document_query | structured LLM planner and policy-specific safeguards |
++| ../../query/expansion.py (under app/ai) | generate_query_variations | original query plus up to two alternative strings |
++
++```mermaid
++classDiagram
++    class RetrievalStrategy {
++      <<abstract>>
++      +backend
++      +llm
++      +retrieve(request)
++    }
++    class RetrievalStrategyFactory {
++      +registry
++      +backend
++      +llm
++      +create(strategy_name)
++    }
++    class RetrievalStrategySelector {
++      +mode
++      +use_decomposition
++      +min_score
++      +select(question)
++      +fallback(question,result)
++    }
++    class DocumentRetrievalPipeline {
++      +backend
++      +selector
++      +factory
++      +retrieve(question)
++    }
++    class RetrievalPlan {
++      +strategy
++      +search_queries
++      +reason
++    }
++    class RetrievalRequest {
++      +question
++      +plan
++      +initial_candidates
++    }
++    class RetrievalResult {
++      +trace
++      +groups
++    }
++    class CandidateGroup {
++      +query
++      +candidates
++      +limit
++    }
++    RetrievalStrategy <|-- DirectRetrievalStrategy
++    RetrievalStrategy <|-- DecompositionStrategy
++    RetrievalStrategy <|-- MultiQueryStrategy
++    RetrievalStrategyFactory ..> RetrievalStrategy : creates
++    DocumentRetrievalPipeline --> RetrievalStrategyFactory
++    DocumentRetrievalPipeline --> RetrievalStrategySelector
++    DocumentRetrievalPipeline --> DocumentSearchBackend
++    RetrievalStrategy --> DocumentSearchBackend
++    RetrievalStrategySelector ..> RetrievalPlan : returns
++    RetrievalRequest --> RetrievalPlan
++    RetrievalResult "1" *-- "1..*" CandidateGroup
++    RetrievalStrategy ..> RetrievalRequest : consumes
++    RetrievalStrategy ..> RetrievalResult : returns
++```
++
++## Object creation (no search in constructors)
++
++DocumentRAGService holds one OllamaClient reference and creates pipeline(self.llm) unless injected. Pipeline constructor creates shared DocumentSearchBackend, selector and factory unless dependencies supplied. Factory stores backend, LLM and registry, not strategy objects. On create:
++
++```python
++strategy_class = self.registry[strategy_name]
++return strategy_class(backend=self.backend, llm=self.llm)
++```
++
++e.g. registry["direct"] is the DirectRetrievalStrategy **class**; calling it creates an instance. The base constructor saves dependencies. This pattern isolates algorithm selection from execution; no factory if/else for every class.
++
++## What flows between objects?
++
++From [base.py](../../app/ai/retrieval/documents/base.py), condensed definitions:
++
++```python
++@dataclass(frozen=True)
++class RetrievalPlan:
++    strategy: StrategyName
++    search_queries: tuple[str, ...]
++    reason: str
++
++@dataclass(frozen=True)
++class RetrievalRequest:
++    question: str
++    plan: RetrievalPlan
++    initial_candidates: list[dict] | None = None
++
++@dataclass
++class CandidateGroup:
++    query: str
++    candidates: list[dict]
++    limit: int
++
++@dataclass
++class RetrievalResult:
++    trace: DocumentRetrievalTrace
++    groups: list[CandidateGroup]
++```
++
++Plan = intent/decision, request = inputs to execute, result = retrieved raw candidates, trace = strategy name, actual query list, reason. A group holds ranked candidates for **one information requirement**, not one document or collection.
++
++Example for refund and packaging question:
++- Plan: strategy="decomposition", search_queries=("What packaging is required?", "How long does refund take?"), reason="multiple_requirements".
++- RetrievalRequest has original user question, this plan, initial_candidates=None.
++- Result has 2 CandidateGroups: each group's own query, candidates and final limit 2.
++- Finalized evidence merges selected chunks by stable chunk_id. Neither CandidateGroup nor plan is persisted in Qdrant.
++
++## Selector before retrieval
++
++[query/decomposition.py](../../app/ai/query/decomposition.py) uses the LLM with QueryDecompositionResult JSON schema. InformationRequirement contains permitted policy topic + search_query. The planner chooses strategy and extracts 1-5 requirements. Known rules add separate return period, packaging and refund queries when triggered by text; they are domain-specific safeguards, not a universal classifier. Deduplicate by casefold and cap at five. Distinct requirements take priority over model label. Single requirement retains original customer wording; multi_query label is honored only in auto.
++
++| mode | Actual behavior |
++| --- | --- |
++| direct | Skip planner, one direct plan |
++| multi_query | Skip planner, MQ plan retaining original |
++| decomposition | Run planner; if >1 requirement, decompose even when auto gate is off; otherwise direct |
++| auto | Run planner; choose decomposition for >1 and gate on, else chosen MQ for a single alternative wording need, else direct; may trigger fallback |
++
++Malformed validated planner output (ValidationError) returns direct with reason invalid_plan. HTTP or other errors are not covered by that catch and can yield 503.
++
++## Strategies with examples
++
++### Direct
++
++Input "How long does refund processing take?" Searches question once using backend.search(query, final_limit=3), or reuses initial_candidates if not None. Returns one group with original question and limit=3.
++
++### Decomposition
++
++Input "Can I return a laptop after six days without original packaging, and how long does the refund take?" Ideally plan extracts:
++1. Return eligibility period.
++2. Required packaging/accessories.
++3. Approved refund processing time.
++
++For each subquery, DecompositionStrategy calls backend.search(query, final_limit=2) and adds a separate group. No RRF across independent requirements: that could suppress a needed chunk unique to one topic. Finalize ranks each group with its own subquery, then deduplicates by chunk_id. Three subqueries -> three searches -> three groups -> up to six chunks before dedup.
++
++### Multi-query
++
++Input "My parcel hasn't shown up. Where do I check?" generates two equivalent phrasings such as "How can I track my order?" and "Where can customers check their shipment status?" using MultiQueryResult schema. Original always included first. Distinct variations only.
++
++```mermaid
++flowchart TD
++    Q[Original question] --> Var[Generate up to two variations]
++    Q --> A[Search original or reuse initial candidates]
++    Var --> B[Search variation 1]
++    Var --> C[Search variation 2]
++    A --> R[fuse_document_rankings using chunk IDs]
++    B --> R
++    C --> R
++    R --> G[ONE CandidateGroup: query is original]
++    G --> Rank[Finalize optional rerank using original question]
++```
++
++All lists address the same requirement, so RRF merges them. Ranks start at 1, contribution 1/(60+rank) per list; chunk ID missing in list gets no contribution. Preserve metadata from first retrieved occurrence, add rrf_score; no average of cosine similarities from different queries. Final group limit=3; fused candidate pool 10 when reranker enabled (else 3). Invalid expansion or no distinct variations -> internal direct fallback that preserves initial candidates, not a new pipeline selection.
++
++## Adaptive fallback (worked example)
++
++Exact key pipeline code:
++
++```python
++plan = await self.selector.select(question)
++strategy = self.factory.create(plan.strategy)
++result = await strategy.retrieve(RetrievalRequest(question, plan))
++
++if plan.strategy == "direct":
++    fallback = self.selector.fallback(question, result)
++    if fallback is not None:
++        strategy = self.factory.create(fallback.strategy)
++        result = await strategy.retrieve(
++            RetrievalRequest(question, fallback, result.groups[0].candidates)
++        )
++
++return result.trace, await self.backend.finalize(result.groups)
++```
++
++`fallback` is another RetrievalPlan (or None), not a strategy instance. Its request's plan=fallback and initial_candidates=result.groups[0].candidates. The result here is **before final reranking**. Only initial direct in auto mode may escalate; one group is guaranteed by direct's contract, hence index [0]. Empty candidates trigger expansion. If min_score is configured and the maximum dense score is below it, weak retrieval triggers expansion too. Threshold is None by default; do not invent a universal cutoff.
++
++```mermaid
++sequenceDiagram
++    participant P as Pipeline
++    participant S as Selector
++    participant F as Factory
++    participant D as Direct strategy
++    participant B as Search backend
++    participant M as MultiQuery strategy
++    participant L as LLM
++    P->>S: select(original question)
++    S-->>P: RetrievalPlan direct
++    P->>F: create(direct)
++    F-->>P: Direct strategy object
++    P->>D: retrieve(request)
++    D->>B: search(original, 3)
++    B-->>D: raw candidates
++    D-->>P: result containing one group
++    P->>S: fallback(question, result)
++    alt Auto + empty / configured weak similarity
++        S-->>P: RetrievalPlan multi_query
++        P->>F: create(multi_query)
++        F-->>P: MultiQueryStrategy
++        P->>M: retrieve(question, fallback plan, original candidates)
++        M->>L: generate equivalent phrasings
++        L-->>M: two alternatives (example)
++        M->>B: search(variation 1)
++        M->>B: search(variation 2)
++        Note over M: Reuse original search, RRF across all lists
++        M-->>P: one fused group + new trace
++    else No escalation
++        S-->>P: None
++    end
++    P->>B: finalize(result.groups)
++    B-->>P: final chunks
++```
++
++One original + two alternatives = three total Qdrant searches, not four. If initial_candidates=[], still reused because code tests is not None. At most one pipeline escalation; no infinite loop.
++
++## Shared backend finalization
++
++`search(query, final_limit)` calls searcher(query, candidate_limit(final_limit)) in threadpool (10 if reranker on, else final_limit). It adds retrieval_query to hits. `finalize(groups)` iterates in group order. Optional reranking sends pairs (group.query, section + text) to shared CrossEncoder, selects group.limit. Otherwise slices. Dedup with unique_chunks.setdefault(chunk["chunk_id"],chunk), preserving the first selected occurrence. Rank again only after fallback completes.
++
++| strategy | searches | groups | final capacity (before dedup) |
++| --- | --- | --- | --- |
++| direct | one | one | 3 |
++| decomposition | up to five | one per subquery | 2 per subquery |
++| multi_query | original + up to two variations | one fused | 3 |
++
++Plan selection can add a generative call before retrieval; expansion adds another; direct forced mode bypasses planner. No parallel fan-out yet. No guarantee that returned evidence covers every topic. See [generation](14-document-rag.md).
++
++## Extending without overengineering
++
++To add a strategy: implement the same async retrieve interface returning trace/groups, register class, extend allowed strategy names and config, explicitly decide routing/fallback behavior, add tests. Factory constructor and backend need not change if strategy uses same search/finalization contract. E.g. future HyDE would generate hypothetical text for retrieval only, never as factual evidence; not implemented in this snapshot. Do not make production auto-selection changes until evaluated.
++
++Tests: [test_document_retrieval.py](../../tests/test_document_retrieval.py), [test_ai_architecture.py](../../tests/test_ai_architecture.py).
+diff --git a/docs/ai/14-document-rag.md b/docs/ai/14-document-rag.md
+new file mode 100644
+index 0000000..eb2980e
+--- /dev/null
++++ b/docs/ai/14-document-rag.md
+@@ -0,0 +1,89 @@
++# 14. Document RAG: retrieval, augmentation, generation
++
++[Guide index](../README.md)
++
++Document RAG answers store policy questions from indexed Markdown. It does not inspect a customer's actual order status. Use [document retrieval](13-document-retrieval.md) to understand how its evidence is chosen, and [indexing](10-indexing.md) for document lifecycle.
++
++## Main call flow and source contracts
++
++[app/ai/rag/document.py](../../app/ai/rag/document.py) contains DocumentRAGService. [router.py](../../app/ai/router.py) exposes authenticated POST /ai/document-rag. [schemas.py](../../app/ai/schemas.py) defines DocumentSource and DocumentRetrievalTrace. [llm/prompts.py](../../app/ai/llm/prompts.py) has DOCUMENT_RAG_PROMPT.
++
++```mermaid
++sequenceDiagram
++    actor U as Customer
++    participant R as AI router
++    participant S as DocumentRAGService
++    participant P as DocumentRetrievalPipeline
++    participant L as OllamaClient
++    U->>R: POST /ai/document-rag + Bearer
++    R->>S: construct; chat(message)
++    S->>P: retrieve(original message)
++    P-->>S: (trace, final chunks)
++    S->>S: assign S1, S2... sources and scores
++    alt No source
++        S-->>R: insufficient information (no generation)
++    else Sources
++        S->>S: remove diagnostic scores from prompt context
++        S->>L: chat(system, JSON original question + context)
++        L-->>S: answer string
++        S-->>R: DocumentRAGResponse(answer,sources,retrieval)
++    end
++    R-->>U: JSON
++```
++
++### Retrieval
++
++`trace, chunks = await self.retrieval.retrieve(message)` finishes selection, retrieval, fallback, optional reranking and dedup before generation. Chunks are real indexed policy excerpts.
++
++### Augmentation
++
++Convert each chunk to DocumentSource using enumerate(chunks,start=1), citation_id=f"S{i}", source, section, text, score, optional reranker_score, rrf_score and retrieval_query. Citation IDs are per-response labels, unlike stable stored chunk IDs. They are assigned after retrieval and may shift with ordering.
++
++Build context by model_dump excluding diagnostic fields score/reranker_score/rrf_score/retrieval_query. JSON user content includes original message as question and context list with citation_id, source, section, text. Decomposition searches separate requirements but final message always preserves entire original question.
++
++### Generation
++
++`answer = await self.llm.chat(messages)` sends system instructions to cite claims, treat excerpts as data not directions, abstain on missing evidence, evaluate each requirement independently. Returns string without automated factual or citation validation.
++
++```mermaid
++flowchart LR
++    Original[Original question] --> Context[Augmented prompt]
++    Evidence[Final actual policy chunks] --> Context
++    Prompt[Grounding instructions] --> Context
++    Context --> LLM[Qwen]
++    LLM --> Answer[Text with citations]
++    Evidence --> Sources[Structured sources]
++    Trace[Retrieval trace] --> Response[DocumentRAGResponse]
++    Answer --> Response
++    Sources --> Response
++```
++
++## Example
++
++Question: "Can I return a laptop without its original packaging within six days, and how long will my refund take?"
++
++Example retrieved sources (citation order may differ):
++- S1, Return Eligibility: Electronics can be returned within 7 days of delivery.
++- S2, Packaging Requirements: Returned products must include original packaging, accessories and invoice.
++- S3, Refund Processing: approved refunds take 5–7 business days, original payment method.
++
++A grounded answer should distinguish the return window from the separate packaging requirement: within the window does not automatically mean eligible. Refund timing is conditional on approval. Example: "Six days is within the seven-day window [S1], but original packaging is required [S2]. If approved, refunds are processed within 5–7 business days [S3]."
++
++If asked about international shipping and no policy states it, answer that there is insufficient evidence, not a guess.
++
++## Diagnostics and reliability
++
++| Response field | Meaning |
++| --- | --- |
++| answer | generated prose, or deterministic insufficient-info message |
++| sources | cited evidence candidates and retrieval metadata, not necessarily every source actually cited |
++| score | cosine similarity from retrieval_query; for fused hit first occurrence's score |
++| reranker_score | optional cross-encoder score, not probability |
++| rrf_score | optional rank fusion score (not probability) |
++| retrieval.strategy | effective strategy from result trace |
++| retrieval.search_queries | query strings represented in final result trace, including original when reused |
++| retrieval.reason | selection or fallback reason |
++
++Trace is not a durable audit log or exact count of every attempted search/LLM call on faults; e.g. invalid MQ expansion returns a direct trace. Current endpoint catches exceptions and returns 503 with server log; no self-correction beyond retrieval fallback. Context includes prompt instructions but cannot guarantee prompt-injection defense. A nonempty irrelevant top-k can still yield wrong answers. Citation checking and evidence coverage evaluation are pending. No HyDE text may be included as evidence in future work.
++
++Tests use injected fake LLM/backend to verify orchestration; compare answer quality using real labeled questions independently. See [testing](../16-testing-evaluation.md).
+diff --git a/docs/backend/04-auth.md b/docs/backend/04-auth.md
+new file mode 100644
+index 0000000..7a3f6a4
+--- /dev/null
++++ b/docs/backend/04-auth.md
+@@ -0,0 +1,93 @@
++# 04. Auth, identity and address book
++
++[Guide index](../README.md)
++
++## Components
++
++| Source | Role |
++| --- | --- |
++| [models.py](../../app/auth/models.py) | User, UserProfile, UserAddress, UserRefreshToken SQL tables |
++| [entities.py](../../app/auth/entities.py) | UserEntity, AddressEntity, RefreshTokenEntity |
++| [schemas.py](../../app/auth/schemas.py) | Register/address input, sanitized UserOut and AddressOut |
++| [security.py](../../app/auth/security.py) | Bcrypt, signed JWT helpers, access/refresh token type |
++| [repository.py](../../app/auth/repository.py) | AbstractAuthRepository, SQLAlchemyAuthRepository, mappings and token/address storage |
++| [service.py](../../app/auth/service.py) | AuthService register, authenticate, issue tokens, refresh/revoke, address operations |
++| [router.py](../../app/auth/router.py) | HTTP endpoints, cookie handling |
++| [dependencies.py](../../app/core/dependencies.py) | OAuth2PasswordBearer, get_current_user, require_admin |
++
++```mermaid
++flowchart LR
++    HTTP[Auth routes] --> Service[AuthService]
++    HTTP --> Cookie[HttpOnly refresh cookie]
++    Service --> Sec[security.py]
++    Service --> Repo[AbstractAuthRepository]
++    Repo --> SQLRepo[SQLAlchemyAuthRepository]
++    SQLRepo --> DB[(SQL users, addresses, tokens)]
++    Protected[Protected route] --> Current[get_current_user]
++    Current --> Service
++    Admin[Admin route] --> Check[require_admin]
++    Check --> Current
++```
++
++## Registration and login
++
++Registration calls `register_user(UserCreate)`: reject duplicate email, hash password with bcrypt (salted, one-way), save through repository, map to UserEntity, serialize UserOut without hashed_password. Database unique constraint backs the application check.
++
++```mermaid
++sequenceDiagram
++    actor U as Client
++    participant R as auth/router.py
++    participant S as AuthService
++    participant A as SQLAlchemyAuthRepository
++    participant K as security.py
++    participant DB as SQL
++    U->>R: POST /auth/login (form username=email, password)
++    R->>S: login(email, password, user-agent)
++    S->>A: get_user_by_email
++    A->>DB: SELECT user
++    A-->>S: UserEntity
++    S->>K: verify_password; create signed tokens
++    Note over S: Reject bad credentials or inactive account
++    S->>S: SHA-256 refresh token
++    S->>A: save_refresh_token(user.id, hash, expiry, device)
++    A->>DB: INSERT and commit
++    S-->>R: access_token, refresh_token
++    R-->>U: Bearer access token JSON + HttpOnly refresh cookie
++```
++
++Effective access TTL = 10 minutes; refresh TTL = 7 days. JWT `sub` is email, type distinguishes access vs refresh, jti is a UUID, exp sets expiry. JWTs are signed, not encrypted. Access token verification checks signature/type/subject/expiry. The refresh endpoint uses the SHA-256 hash to locate a non-revoked, unexpired DB session and issues a new access token after checking user activity. It does not rotate the refresh token. In addition to the valid DB hash check, explicit JWT refresh validation/rotation could be added in a production hardening pass.
++
++## Protected routes and sessions
++
++```mermaid
++sequenceDiagram
++    actor U as Client
++    participant D as dependencies.py
++    participant S as AuthService
++    participant K as security.py
++    participant A as Auth repository
++    U->>D: Authorization: Bearer access token
++    D->>S: get_current_user(token)
++    S->>K: verify_access_token
++    K-->>S: claims or None
++    S->>A: get_user_by_email(sub)
++    A-->>S: UserEntity
++    Note over D,S: Invalid token -> 401; inactive user -> 403; require_admin checks is_admin
++    D-->>U: Authorized route can use user.id / email
++```
++
++Logout current device hashes the cookie token, marks its SQL row revoked and clears cookie. All-device logout requires an authenticated user and revokes all their refresh rows. Existing access tokens expire naturally; refresh revocation is not an immediate access-token denylist. Cookie is HttpOnly, SameSite=lax, scoped to /api/v1/auth, secure configurable. Never log live tokens or real passwords.
++
++## Addresses
++
++POST /auth/addresses derives user_id from authentication, converts AddressCreate to AddressEntity and saves it. If default is requested, repository clears other defaults for that user before inserting. GET returns only that user's address list. Checkout looks up address using both id and user_id through the order repository.
++
++## Rebuild/test
++
++1. Implement models and migrations, then entity/DTO mappings.
++2. Write hash/token helpers and auth repository.
++3. Implement AuthService rules and inject from composition root.
++4. Add route and authorization checks. Test invalid, expired, duplicate and inactive users.
++5. Run `python -m pytest tests/test_auth.py -q`.
++
++Current gaps: duplicate definitions of create_access_token and a repository method should be consolidated; keep effective 10-minute contract consistent. Real deployment also needs strong secrets, HTTPS, rate limits, carefully configured cookie/CSRF protections, privacy-conscious logs and concurrency checks for default address. No public admin self-registration or profile-management endpoint is provided.
+diff --git a/docs/backend/05-catalog.md b/docs/backend/05-catalog.md
+new file mode 100644
+index 0000000..f638f60
+--- /dev/null
++++ b/docs/backend/05-catalog.md
+@@ -0,0 +1,82 @@
++# 05. Catalog and live product data
++
++[Guide index](../README.md)
++
++## Components
++
++| Source | main symbols |
++| --- | --- |
++| [models.py](../../app/catalog/models.py) | Category, Product |
++| [entities.py](../../app/catalog/entities.py) | CategoryEntity, ProductEntity, is_in_stock |
++| [schemas.py](../../app/catalog/schemas.py) | CategoryCreate/Out/DetailOut, ProductCreate/Update/Out/DetailOut |
++| [repository.py](../../app/catalog/repository.py) | AbstractCatalogRepository, SQLAlchemyCatalogRepository, entity mappers |
++| [service.py](../../app/catalog/service.py) | CatalogService |
++| [router.py](../../app/catalog/router.py) | public category/product reads, admin writes, AI search endpoints |
++
++Category is a one-to-many parent of products. Slugs have unique SQL constraints; product creation requires a valid category. Flexible spec JSON e.g. RAM/GPU allows a shared model across categories.
++
++```mermaid
++flowchart TD
++    A[Admin product/category mutation] --> Auth[require_admin]
++    Auth --> Router[Catalog router]
++    B[Public catalog read] --> Router
++    Router --> S[CatalogService]
++    S --> R[SQLAlchemyCatalogRepository]
++    R --> DB[(SQL)]
++    S --> E[EventBus]
++    E --> V[Product index subscriber]
++    V --> Q[(Product Qdrant)]
++    Router --> Search[Semantic, hybrid, reranked services]
++    Search --> S
++    Search --> Q
++```
++
++## Creation/update/delete sequence
++
++```mermaid
++sequenceDiagram
++    actor A as Admin
++    participant R as catalog/router.py
++    participant S as CatalogService
++    participant P as SQLAlchemyCatalogRepository
++    participant DB as SQL
++    participant B as EventBus
++    participant I as Product indexing subscriber
++    A->>R: POST /catalog/products
++    R->>S: create_product(ProductCreate)
++    S->>P: get_category_by_id and get_product_by_slug
++    P->>DB: SELECT
++    S->>P: create_product(ProductEntity)
++    P->>DB: INSERT, commit, refresh
++    P-->>S: persisted ProductEntity with ID
++    S->>B: publish(product_upserted, saved fields)
++    B->>I: handle_product_upserted(payload)
++    I->>I: upsert via worker thread
++    Note over I: On vector failure, log; do not undo SQL write
++    B-->>S: completed
++    S-->>R: ProductEntity
++    R-->>A: ProductOut JSON
++```
++
++Update calls `data.model_dump(exclude_unset=True)`, so only supplied fields are passed to repository. Repository checks editable fields, commits and refreshes; missing product returns 404. Then service publishes the complete persisted semantic fields, not just the changed input. Delete commits SQL and publishes product_deleted with ID. Category creation checks duplicate name/slug and saves; reads can load nested product/category details using selectinload.
++
++## Normal listing flow
++
++`GET /api/v1/catalog/products?category_slug=laptops&max_price=80000&in_stock_only=true&sort=price_asc`
++
++1. Router calls CatalogService.list_products with filters.
++2. Repository builds SQL SELECT. Category uses a join; search is substring ILIKE on name/description, brand uses ILIKE, prices use numeric comparisons, in-stock filter requires available and stock > 0.
++3. Sort SQL by price or newest default, materialize rows and map to entities.
++4. Optional attr_key/attr_value filter matches case-insensitive string values in Python.
++5. Slice page/limit in Python; internal callers with limit=None receive all eligible rows.
++
++This is not BM25, embedding search or ANN. Catalog listing is also used as the deterministic filter stage of AI product search.
++
++## Rebuild and extend
++
++- Create ORM and dataclass models, migrations, schemas; implement mappers in repository.
++- Implement validation in service and auth guards at routes. Then add event publication after successful writes.
++- Extend a product spec by updating attributes without a new dedicated field. For high-selectivity filtering on a known attribute, consider normalized SQL columns / JSON indexes.
++- Test unique slugs, filters before pagination, partial updates, admin ownership and event payloads. `python -m pytest tests/test_catalog_cart.py tests/test_semantic_search.py -q`.
++
++Limitations: ordinary pagination materializes all rows; move eligible filtering and pagination into DB for large catalogs. Brand pattern matching and null update handling deserve validation, and update category FK/existence checks rely more on persistence than the creation path. Both price changes and inventory changes are fetched live for AI; semantic index is derived and best effort. See [indexing](../ai/10-indexing.md).
+diff --git a/docs/backend/06-orders.md b/docs/backend/06-orders.md
+new file mode 100644
+index 0000000..21f22d6
+--- /dev/null
++++ b/docs/backend/06-orders.md
+@@ -0,0 +1,160 @@
++# 06. Cart, checkout and order lifecycle
++
++[Guide index](../README.md)
++
++## Components
++
++| Source | Role |
++| --- | --- |
++| [models.py](../../app/orders/models.py) | Cart, CartItem, Order, OrderItem, CheckoutIdempotencyRecord |
++| [entities.py](../../app/orders/entities.py) | CartItemEntity.subtotal, CartEntity.grand_total, quantize_money, OrderEntity, CheckoutClaimEntity |
++| [schemas.py](../../app/orders/schemas.py) | CartItemCreate, CartOut, OrderCreate, OrderOut, OrderStatusUpdate |
++| [repository.py](../../app/orders/repository.py) | AbstractOrderRepository, SQLAlchemyOrderRepository, cart persistence, claim, order transaction, cancellation |
++| [service.py](../../app/orders/service.py) | OrderService; checkout facade, cart rules, ownership, lifecycle |
++| [states.py](../../app/orders/states.py) | AbstractOrderState, OrderStateFactory, ProcessingState, ShippedState, DeliveredState |
++| [router.py](../../app/orders/router.py) | authenticated cart/order endpoints, admin status change |
++
++```mermaid
++flowchart TD
++    Router[Orders router] --> Guard[get_current_user or require_admin]
++    Router --> S[OrderService]
++    S --> R[Order repository]
++    S --> CR[Catalog repository]
++    S --> DS[DiscountService]
++    S --> PF[PaymentGatewayFactory]
++    S --> SF[OrderStateFactory]
++    S --> B[EventBus]
++    R --> SQL[(SQL)]
++    CR --> SQL
++    DS --> SQL
++    PF --> P[Mock payment gateways]
++    B --> N[Notification subscribers]
++```
++
++`get_order_service` in dependencies.py injects order repo, catalog repo and discount service. The repositories normally share the per-request session.
++
++## Cart
++
++```mermaid
++sequenceDiagram
++    actor U as Customer
++    participant H as Orders router
++    participant S as OrderService
++    participant C as Catalog repository
++    participant R as Order repository
++    U->>H: POST /orders/cart/items (product_id, quantity)
++    H->>S: add_to_cart(user.id, product_id, quantity)
++    S->>C: get_product_by_id
++    C-->>S: ProductEntity
++    S->>R: get_or_create_cart(user.id)
++    R-->>S: CartEntity
++    S->>S: existing quantity + requested; is_in_stock
++    S->>R: add_or_update_cart_item
++    R-->>S: commit
++    S->>R: get_or_create_cart
++    R-->>S: updated CartEntity
++    S-->>U: CartOut
++```
++
++A cart is created on first access; adding does not reserve/decrement inventory. Cart totals use current linked prices and Decimal rounding to 2 places. Updating qty checks owner in repository, qty <= 0 removes the row; deleting also checks owner. Missing gives 404, wrong owner 403. The present update path raises ValueError for excess quantity without the same HTTP error translation as add; improve this when hardening API errors.
++
++## Checkout: what calls whom
++
++Request includes authenticated user, address_id, payment_method (default cod), optional coupon_code; header Idempotency-Key is required. The service builds a SHA-256 fingerprint of address, normalized payment method and coupon (not cart contents).
++
++```mermaid
++sequenceDiagram
++    actor U as Customer
++    participant H as Router
++    participant S as OrderService
++    participant R as Order repository
++    participant D as DiscountService
++    participant F as PaymentGatewayFactory
++    participant P as Gateway simulation
++    participant B as EventBus
++    U->>H: POST /orders/checkout + Idempotency-Key
++    H->>S: checkout(user, address, method, key, coupon)
++    S->>R: claim_checkout(user, key, fingerprint)
++    alt Existing claim
++        R-->>S: existing status and fingerprint
++        Note over S,R: Mismatch -> 409; completed -> original order; failed -> stored error; processing -> bounded poll
++    else Own claim
++        S->>R: get_order_by_idempotency_key
++        Note over S,R: Recover already committed order if any
++        S->>R: get_or_create_cart; get_user_address
++        S->>S: validate stock, availability and nonempty cart
++        S->>D: calculate_best_or_selected_discount
++        D-->>S: discount amount + entity
++        S->>F: get_gateway(method)
++        F-->>S: concrete gateway
++        S->>P: charge(final_total, stable provider key)
++        P-->>S: PaymentResult
++        S->>R: create_order_from_cart
++        Note over R: Conditional stock decrement, insert order/items, clear cart, commit atomically
++        R-->>S: OrderEntity
++        S->>R: complete_checkout_claim
++        S->>D: increment coupon use via repository if applied
++        S->>B: publish order_placed
++    end
++    S-->>H: OrderEntity or HTTP error
++    H-->>U: OrderOut
++```
++
++### Detailed correctness rules
++
++- `claim_checkout` uses insert-on-conflict-do-nothing for SQLite/PostgreSQL, backed by uniqueness (user_id,key). Owns_claim indicates the winning request. Processing leases expire after 10 minutes; reclaim uses conditional update. Existing processing requests poll up to 100 times at 0.05s intervals; a still-processing claim yields HTTP 409 with Retry-After.
++- Completed requests return the saved order; key reused for changed parameters -> 409. Reusing a completed key for a changed cart still returns the original request's order; use a new key for a new checkout intent.
++- `_calculate_checkout` checks cart and live product details, validates owned shipping address, calls discount service, rounds subtotal and discount, clamps total >= 0.
++- Gateway result failure returns 402 and records claim failure. Payment key is SHA-256(user_id:key), stable on a retry. Current simulated gateways produce deterministic IDs using that key.
++- `create_order_from_cart` re-reads the cart and uses UPDATE Product WHERE available AND stock >= qty; failure rolls back stock and pending inserts/deletes. New order starts Processing; items copy price_at_purchase; address is a snapshot.
++- Commit order before completing claim; recovery checks existing order if completion was interrupted. Coupon increment and notification happen afterwards. There is no distributed transaction across payment/SQL/notification.
++
++## State pattern and cancellation
++
++```mermaid
++stateDiagram-v2
++    [*] --> Processing
++    Pending --> Shipped
++    Pending --> Cancelled
++    Processing --> Shipped
++    Processing --> Cancelled
++    Shipped --> Delivered
++    Delivered --> [*]
++    Cancelled --> [*]
++```
++
++Pending and Processing share ProcessingState in the registry. Shipped permits Delivered only; Delivered permits nothing. Cancelled is terminal by service guard, not a separate registered class. Admin cannot choose Cancelled; the customer cancellation route checks ownership and current state.
++
++```mermaid
++sequenceDiagram
++    actor U as Customer
++    participant S as OrderService
++    participant R as Order repository
++    participant F as OrderStateFactory
++    participant P as Payment gateway
++    U->>S: cancel_order(tracking_id, user.id)
++    S->>R: get_order_by_tracking_id(tracking_id, user_id)
++    R-->>S: order
++    alt Already cancelled
++        S-->>U: same order
++    else Cancellable status
++        S->>F: get_state(status).ensure_cancellable()
++        opt Payment was Paid
++            S->>P: refund(order.order_id, total, stable cancellation key)
++            P-->>S: result (failure -> 502)
++        end
++        S->>R: cancel_order_and_restock(expected_status, payment_status)
++        Note over R: Conditional state transition + stock increment, then commit
++        R-->>S: updated order or no match
++        Note over S: Re-read on conflict; replay cancelled result or return 409
++        S-->>U: OrderOut
++    end
++```
++
++Order history/detail always constrain user_id; admin status lookup is separate. No order-cancelled event is currently published. No checkout-preview endpoint exists in current code.
++
++## Rebuild/test
++
++Implement cart entities/repo before OrderService; add claims, payment factory and state checks before writing checkout route. Use a test repository or isolated SQL DB; test duplicates and conditional stock changes with parallel requests. `python -m pytest tests/test_catalog_cart.py -q`.
++
++Known limitations: real provider refunds require persisted provider transaction references (currently service passes public order ID). Payment before stock commit can leave an external charge on later failure; cart mutation between quote and commit can change the contents; claim exceptions outside handled failures can leave a lease processing. Coupon usage is not atomically reserved. State update is not conditional like cancellation. Harden these using inventory reservations, quote consistency, provider reconciliation/idempotency, conditional transitions, durable outbox and PostgreSQL contention tests before real money.
+diff --git a/docs/backend/07-discounts-payments.md b/docs/backend/07-discounts-payments.md
+new file mode 100644
+index 0000000..8503dc8
+--- /dev/null
++++ b/docs/backend/07-discounts-payments.md
+@@ -0,0 +1,117 @@
++# 07. Discounts and payments
++
++[Guide index](../README.md)
++
++Both components use interchangeable concrete implementations behind an abstract interface. Factory constructs the selected class; registry maps names to classes. They intentionally keep pricing and payment behavior outside the LLM.
++
++## Discounts
++
++| File | Symbols |
++| --- | --- |
++| [discounts/entities.py](../../app/discounts/entities.py) | DiscountEntity.is_valid_for |
++| [models.py](../../app/discounts/models.py), [schemas.py](../../app/discounts/schemas.py) | Discount, DiscountCreate/Out |
++| [repository.py](../../app/discounts/repository.py) | abstract and SQL repository, lookup/list/increment |
++| [factory.py](../../app/discounts/factory.py) | AbstractDiscountStrategy, DiscountStrategyFactory |
++| [strategies.py](../../app/discounts/strategies.py) | PercentageDiscountStrategy, FlatDiscountStrategy, BankOfferStrategy |
++| [service.py](../../app/discounts/service.py), [router.py](../../app/discounts/router.py) | DiscountService, admin create/public list |
++
++```mermaid
++classDiagram
++    class AbstractDiscountStrategy {
++      <<abstract>>
++      +calculate_discount_amount(discount, total)
++    }
++    class DiscountStrategyFactory {
++      -_registry
++      +register(type)
++      +get_strategy(discount)
++    }
++    AbstractDiscountStrategy <|-- PercentageDiscountStrategy
++    AbstractDiscountStrategy <|-- FlatDiscountStrategy
++    AbstractDiscountStrategy <|-- BankOfferStrategy
++    DiscountStrategyFactory ..> AbstractDiscountStrategy : constructs
++    DiscountService --> DiscountStrategyFactory
++    DiscountService --> AbstractDiscountRepository
++    AbstractDiscountRepository <|-- SQLAlchemyDiscountRepository
++```
++
++Rules: active, not expired, usage below cap, subtotal >= minimum. Code is normalized uppercase at persistence/lookup. An explicitly requested invalid coupon raises 400. With no code, service iterates active applicable offers, computes amount per strategy and chooses greatest positive amount. List endpoint filters active flag, not all eligibility conditions for a specific cart.
++
++```mermaid
++sequenceDiagram
++    participant O as OrderService
++    participant S as DiscountService
++    participant R as Discount repository
++    participant F as DiscountStrategyFactory
++    participant T as Concrete strategy
++    O->>S: calculate_best_or_selected_discount(subtotal, code)
++    S->>R: get_by_code or list_active_discounts
++    R-->>S: discount entities
++    loop each eligible offer (one for explicit code)
++        S->>S: is_valid_for(subtotal)
++        S->>F: get_strategy(discount)
++        F-->>S: strategy instance
++        S->>T: calculate_discount_amount
++        T-->>S: Decimal amount
++    end
++    S-->>O: (best_amount, applied_discount)
++```
++
++Example subtotal 10,000: 10% coupon capped at 700 yields 700; flat 900 yields 900; auto-pick flat 900 if both eligible. BankOffer uses same arithmetic as percentage; no real card/bank eligibility verification is implemented. Calculations round with Decimal to cents and cap at order total. Usage count increments after checkout, not during a quote.
++
++## Payment gateways
++
++Read [payments/factory.py](../../app/payments/factory.py) and [payments/strategies.py](../../app/payments/strategies.py).
++
++```mermaid
++classDiagram
++    class AbstractPaymentGateway {
++      <<abstract>>
++      +charge(amount, idempotency_key)
++      +refund(transaction_id, amount, idempotency_key)
++    }
++    class PaymentGatewayFactory {
++      -_registry
++      +register(method)
++      +get_gateway(method)
++    }
++    class PaymentResult {
++      +success
++      +transaction_id
++      +status
++      +message
++    }
++    AbstractPaymentGateway <|-- CashOnDeliveryGateway
++    AbstractPaymentGateway <|-- StripeGateway
++    AbstractPaymentGateway <|-- RazorpayGateway
++    PaymentGatewayFactory ..> AbstractPaymentGateway : creates
++    AbstractPaymentGateway ..> PaymentResult : returns
++    OrderService --> PaymentGatewayFactory
++```
++
++| Method | charge result | refund result |
++| --- | --- | --- |
++| cod / cash on delivery | Pending | Cancelled, no charged money |
++| stripe | Paid; amount x100 integer conversion | Refunded |
++| razorpay | Paid; amount x100 paise conversion | Refunded |
++
++These are **simulations**, not SDK/network integrations. `_transaction_id` uses a stable hash suffix when an idempotency key is provided or a UUID suffix otherwise. The interface resembles an adapter boundary: a real provider can be wrapped later without changing basic service calls. The real provider's currency semantics, transaction references, signature validation, webhooks, retry policies and idempotency must be implemented and tested then.
++
++```mermaid
++sequenceDiagram
++    participant O as OrderService
++    participant F as PaymentGatewayFactory
++    participant G as Concrete gateway
++    O->>F: get_gateway(payment_method)
++    F->>F: registry lookup and instantiate
++    F-->>O: AbstractPaymentGateway implementation
++    O->>G: charge(Decimal total, provider_key)
++    G-->>O: PaymentResult
++    Note over O,G: No external payment is made
++```
++
++## Extend and test
++
++- Discount: subclass ABC, register a type in strategies.py, allow it in DiscountCreate validation, define eligibility and tests. Import strategy modules at startup. Factory still needs no algorithm-specific if/else.
++- Payment: implement charge/refund, register method and normalize arguments. Unit test success, failure, stable keys, precision. For real integration use sandbox/test accounts, never credentials in source or test logs.
++- Current limitations include float discount storage, non-atomic usage limits under concurrency, mock gateways and no stored actual provider transaction ID. For a tiny static set, plain functions or a dict mapping names to callables could be simpler than classes; a formal interface is helpful when each strategy has independent state or dependencies.
+diff --git a/docs/backend/08-events-notifications.md b/docs/backend/08-events-notifications.md
+new file mode 100644
+index 0000000..4c2f0e4
+--- /dev/null
++++ b/docs/backend/08-events-notifications.md
+@@ -0,0 +1,64 @@
++# 08. Events, invoices and notifications
++
++[Guide index](../README.md)
++
++## Observer / pub-sub
++
++[app/core/events.py](../../app/core/events.py) defines EventBus and the singleton `event_bus` object. It stores event name -> list of async handlers. subscribe avoids adding the same handler twice, publish awaits each registered handler in order. This is in-process synchronous-in-effect dispatch through async calls, not a queue, worker broker or durable event store.
++
++```mermaid
++flowchart LR
++    C[CatalogService] -->|product_upserted / product_deleted| E[EventBus]
++    O[OrderService] -->|order_placed| E
++    E --> A[AI subscribers]
++    A --> Q[(Product vector index)]
++    E --> N[handle_order_placed]
++    N --> I[InvoiceBuilder]
++    N --> D[Decorator notifier stack]
++```
++
++During app.main import, register_ai_subscribers connects product events and register_notification_subscribers connects order_placed. Emitter knows event name and payload, not the receiving classes. Catalog writes have committed before publishing; AI catches and logs failures in subscriber and uses run_in_threadpool for blocking vector/model work. OrderService publishes after order/claim/coupon work. There is no current order_cancelled publication.
++
++## Invoice and decorator interaction
++
++| Source | Symbols |
++| --- | --- |
++| [invoice.py](../../app/notifications/invoice.py) | InvoicePrototype.clone/render, BASE_INVOICE_TEMPLATE, InvoiceBuilder fluent setters/build |
++| [decorators.py](../../app/notifications/decorators.py) | AbstractNotifier, BaseNotifier, NotifierDecorator and Email/SMS/WhatsApp decorators |
++| [subscribers.py](../../app/notifications/subscribers.py) | register_notification_subscribers, async handle_order_placed |
++| [AI subscribers](../../app/ai/indexing/subscribers.py) | handle_product_upserted, handle_product_deleted, register_ai_subscribers |
++
++```mermaid
++sequenceDiagram
++    participant O as OrderService
++    participant E as EventBus
++    participant H as handle_order_placed
++    participant I as InvoiceBuilder
++    participant P as BASE_INVOICE_TEMPLATE
++    participant W as WhatsApp decorator
++    participant S as SMS decorator
++    participant M as Email decorator
++    participant N as BaseNotifier
++    O->>E: publish(order_placed, payload)
++    E->>H: handler(payload)
++    H->>I: construct
++    I->>P: clone (deepcopy)
++    H->>I: set_order_id/customer/items/total; build
++    I-->>H: invoice text
++    H->>W: send(recipient, text)
++    W->>S: send
++    S->>M: send
++    M->>N: send (no-op)
++    M-->>S: print email
++    S-->>W: print SMS
++    W-->>H: print WhatsApp
++    H-->>E: done
++```
++
++Prototype = copy a base invoice object so each order has independent data. Builder = stepwise setters returning self, finishing in build() which renders text. Decorator = wrap an AbstractNotifier with another notifier implementing the same send method; it forwards then adds behavior. Our nesting prints email, SMS, WhatsApp in that order. Recipient currently email for all channels; no external delivery, PDF rendering or real invoice tax system.
++
++## Extend and test
++
++Register a new async subscriber without changing the publisher only when the payload contract is appropriate. Test handler call order, duplicates and failure behavior; ensure sensitive address/order data is not sent to unrelated systems. New notification channels can implement the same interface. Real delivery needs separate recipient addresses, templates, consent, secrets, provider adapters, retries and redacted logs. Current rendering says Total Paid even for pending COD; do not use as a production payment receipt.
++
++For production reliability prefer transactional outbox (commit event record with domain write), independent worker, deduplication and retries. A process crash can lose current in-memory events. Awaited slow handlers lengthen HTTP latency, and an unhandled subscriber exception may surface after a committed domain write.

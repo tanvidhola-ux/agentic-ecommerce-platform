@@ -1,5 +1,4 @@
 """Single dense search using the original question."""
-from app.ai.retrieval.documents.backend import DocumentSearchBackend
 from app.ai.retrieval.documents.base import (
     CandidateGroup, RetrievalRequest, RetrievalResult, RetrievalStrategy,
 )
@@ -7,9 +6,6 @@ from app.ai.schemas import DocumentRetrievalTrace
 
 
 class DirectRetrievalStrategy(RetrievalStrategy):
-    def __init__(self, backend: DocumentSearchBackend):
-        self.backend = backend
-
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
         query = request.question
         candidates = request.initial_candidates

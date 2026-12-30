@@ -16,7 +16,9 @@ class OllamaClient:
         if schema is not None:
             payload["format"] = schema
 
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(
+    timeout=httpx.Timeout(300.0, connect=10.0)
+) as client:
             response = await client.post(
                 settings.OLLAMA_URL.rstrip("/") + "/api/chat", json=payload
             )

@@ -15,7 +15,9 @@ from app.ai.retrieval.documents.base import (
     CandidateGroup, RetrievalPlan, RetrievalResult, RetrievalStrategy,
 )
 from app.ai.retrieval.documents.backend import DocumentSearchBackend
+from app.ai.retrieval.documents.factory import RetrievalStrategyFactory
 from app.ai.retrieval.documents.pipeline import DocumentRetrievalPipeline
+from app.ai.retrieval.documents.registry import STRATEGY_REGISTRY
 from app.ai.schemas import DocumentRetrievalTrace
 from app.core.config import settings
 
@@ -66,8 +68,12 @@ async def test_pipeline_dispatches_injected_strategy_without_algorithm_logic():
     searcher = Mock()
     backend = DocumentSearchBackend(searcher=searcher)
     pipeline = DocumentRetrievalPipeline(
-        selector, {"direct": AlternativeDirectStrategy()}, backend
+        llm=None,
+        backend=backend,
+        selector=selector,
+        registry={"direct": AlternativeDirectStrategy},
     )
+    assert pipeline.factory.backend is backend
     trace, chunks = await pipeline.retrieve("q")
     assert trace.strategy == "direct"
     assert chunks == [chunk]
@@ -118,3 +124,61 @@ def test_ingestion_keeps_original_citation_chunk_ids():
         "return_policy.md:4", "shipping_policy.md:1", "shipping_policy.md:2",
         "shipping_policy.md:3",
     ]
+
+
+def test_factory_creates_only_selected_strategy(monkeypatch):
+    created = []
+
+    class TrackedDirect(RetrievalStrategy):
+        def __init__(self, backend, llm=None):
+            super().__init__(backend, llm)
+            created.append("direct")
+
+        async def retrieve(self, request):
+            raise NotImplementedError
+
+    class TrackedMulti(RetrievalStrategy):
+        def __init__(self, backend, llm=None):
+            super().__init__(backend, llm)
+            created.append("multi_query")
+
+        async def retrieve(self, request):
+            raise NotImplementedError
+
+    backend, llm = Mock(), Mock()
+    factory = RetrievalStrategyFactory(
+        backend, llm, registry={"direct": TrackedDirect, "multi_query": TrackedMulti}
+    )
+    assert created == []
+    strategy = factory.create("multi_query")
+    assert isinstance(strategy, TrackedMulti)
+    assert strategy.backend is backend
+    assert strategy.llm is llm
+    assert created == ["multi_query"]
+    with pytest.raises(KeyError):
+        factory.create("decomposition")
+    assert created == ["multi_query"]
+
+
+def test_pipeline_initialization_does_not_instantiate_strategies(monkeypatch):
+    constructors = {
+        name: Mock(side_effect=AssertionError("Strategy constructed before selection"))
+        for name in STRATEGY_REGISTRY
+    }
+    for name, constructor in constructors.items():
+        monkeypatch.setitem(STRATEGY_REGISTRY, name, constructor)
+
+    pipeline = DocumentRetrievalPipeline(Mock())
+    assert isinstance(pipeline.factory, RetrievalStrategyFactory)
+    for constructor in constructors.values():
+        constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["direct", "decomposition", "multi_query"])
+def test_default_registry_supplies_concrete_strategy(name):
+    backend, llm = Mock(), Mock()
+    strategy = RetrievalStrategyFactory(backend, llm).create(name)
+    assert type(strategy) is STRATEGY_REGISTRY[name]
+    assert isinstance(strategy, RetrievalStrategy)
+    assert strategy.backend is backend
+    assert strategy.llm is llm

@@ -35,6 +35,11 @@ class RetrievalResult:
 
 
 class RetrievalStrategy(ABC):
+    def __init__(self, backend, llm=None):
+        # All registered strategies share the same constructor contract.
+        self.backend = backend
+        self.llm = llm
+
     @abstractmethod
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
         """Return candidates before final reranking and deduplication."""

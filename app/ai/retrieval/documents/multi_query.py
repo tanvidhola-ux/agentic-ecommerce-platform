@@ -5,25 +5,20 @@ from pydantic import ValidationError
 
 from app.ai.query.expansion import generate_query_variations
 from app.ai.ranking.fusion import fuse_document_rankings
-from app.ai.retrieval.documents.backend import DocumentSearchBackend
 from app.ai.retrieval.documents.base import (
     CandidateGroup, RetrievalPlan, RetrievalRequest, RetrievalResult, RetrievalStrategy,
 )
+from app.ai.retrieval.documents.direct import DirectRetrievalStrategy
 from app.ai.schemas import DocumentRetrievalTrace
 
 logger = logging.getLogger(__name__)
 
 
 class MultiQueryStrategy(RetrievalStrategy):
-    def __init__(
-        self, backend: DocumentSearchBackend, llm, direct: RetrievalStrategy
-    ):
-        self.backend = backend
-        self.llm = llm
-        self.direct = direct
-
     async def _fallback(self, request, reason):
-        return await self.direct.retrieve(
+        # Construct the fallback only if expansion fails; keep prior candidates.
+        direct = DirectRetrievalStrategy(self.backend, self.llm)
+        return await direct.retrieve(
             RetrievalRequest(
                 question=request.question,
                 plan=RetrievalPlan("direct", (request.question,), reason),

@@ -6,6 +6,7 @@ import pytest
 
 from app.ai.rag import document as doc
 from app.ai.retrieval.documents import backend
+from app.ai.retrieval.documents.pipeline import DocumentRetrievalPipeline
 from app.ai.query.expansion import generate_query_variations
 from app.ai.ranking.fusion import fuse_document_rankings
 from app.core.config import settings
@@ -70,7 +71,7 @@ async def test_simple_question_auto_direct(monkeypatch):
     )))
     search = Mock(return_value=[hit("refund")])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "direct"
     assert trace.search_queries == ["Refund period?"]
     search.assert_called_once_with("Refund period?", 3)
@@ -110,7 +111,7 @@ async def test_decomposition_keeps_coverage_and_reranks_per_requirement(monkeypa
     rerank = Mock(side_effect=lambda query, chunks, limit: list(reversed(chunks))[:limit])
     monkeypatch.setattr(backend, "search_documents", search)
     monkeypatch.setattr(backend, "rerank_documents", rerank)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context(
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve(
         "How long does delivery take, and how do I track it?"
     )
     assert trace.strategy == "decomposition"
@@ -132,7 +133,7 @@ async def test_auto_multi_query_and_original_retained(monkeypatch):
         [hit("refund")],
     ])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Money back?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Money back?")
     assert trace.strategy == "multi_query"
     assert trace.search_queries == ["Money back?", "Refund duration", "Refund credit timing"]
     assert chunks[0]["chunk_id"] == "refund"
@@ -153,7 +154,7 @@ async def test_auto_weak_similarity_fallback_reuses_initial_search(monkeypatch):
         [hit("refund", score=0.7)],
     ])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "multi_query"
     assert trace.reason == "low_initial_similarity"
     assert [c.args[0] for c in search.call_args_list] == [
@@ -168,7 +169,7 @@ async def test_no_uncalibrated_threshold_by_default(monkeypatch):
         "direct", ("Refund Processing", "Refund period?")
     )))
     monkeypatch.setattr(backend, "search_documents", Mock(return_value=[hit("refund", score=0.1)]))
-    trace, _ = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, _ = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "direct"
     assert llm.chat.await_count == 1
 
@@ -181,7 +182,7 @@ async def test_auto_empty_search_fallback(monkeypatch):
     ]))
     search = Mock(side_effect=[[], [hit("delivery")]])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Delivery?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Delivery?")
     assert trace.reason == "empty_initial_results"
     assert chunks[0]["chunk_id"] == "delivery"
 
@@ -206,7 +207,7 @@ async def test_invalid_expansion_preserves_initial_results(monkeypatch):
     ]))
     search = Mock(return_value=[hit("refund", score=0.2)])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     search.assert_called_once()
     assert trace.strategy == "direct"
     assert trace.reason == "invalid_query_expansion"
@@ -218,7 +219,7 @@ async def test_invalid_plan_falls_back_to_original(monkeypatch):
     llm = Mock(chat=AsyncMock(return_value="invalid json"))
     search = Mock(return_value=[hit("refund")])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "direct"
     assert trace.reason == "invalid_plan"
     search.assert_called_once_with("Refund period?", 3)
@@ -268,7 +269,7 @@ async def test_duplicate_expansions_are_reported_as_direct(monkeypatch):
     })))
     search = Mock(return_value=[hit("refund")])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context("Refund period?")
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve("Refund period?")
     assert trace.strategy == "direct"
     assert trace.reason == "no_distinct_variations"
     search.assert_called_once_with("Refund period?", 3)
@@ -286,7 +287,7 @@ async def test_forced_decomposition_overrides_auto_gate(monkeypatch):
     )))
     search = Mock(side_effect=[[hit("delivery")], [hit("tracking")]])
     monkeypatch.setattr(backend, "search_documents", search)
-    trace, chunks = await doc.DocumentRAGService(llm).retrieve_context(
+    trace, chunks = await DocumentRetrievalPipeline(llm).retrieve(
         "How long does delivery take, and how do I track it?"
     )
     assert trace.strategy == "decomposition"
