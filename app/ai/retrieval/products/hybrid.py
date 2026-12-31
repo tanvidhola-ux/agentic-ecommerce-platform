@@ -27,6 +27,7 @@ class HybridSearchService:
             min_price=request.min_price,
             max_price=request.max_price,
             in_stock_only=request.in_stock_only,
+            attributes=request.attributes,
             limit=None
         )
 

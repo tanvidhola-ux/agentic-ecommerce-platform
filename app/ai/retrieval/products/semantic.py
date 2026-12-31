@@ -18,6 +18,7 @@ class SemanticSearchService:
             min_price=request.min_price,
             max_price=request.max_price,
             in_stock_only=request.in_stock_only,
+            attributes=request.attributes,
             limit=None,
         )
         by_id = {p.id: p for p in candidates if p.id is not None and p.is_available}

@@ -7,6 +7,7 @@ from sqlalchemy.orm import selectinload
 
 from app.catalog.models import Category, Product
 from app.catalog.entities import CategoryEntity, ProductEntity
+from app.catalog.filters import AttributeFilters, attribute_matches
 
 
 # 1. THE RULEBOOK (Abstract Base Class)
@@ -65,6 +66,7 @@ class AbstractCatalogRepository(ABC):
         sort: Optional[str] = None,
         page: int = 1,
         limit: Optional[int] = 10,
+        attributes: AttributeFilters | None = None,
     ) -> List[ProductEntity]:
         pass
 
@@ -189,6 +191,7 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
         sort: Optional[str] = None,
         page: int = 1,
         limit: Optional[int] = 10,
+        attributes: AttributeFilters | None = None,
     ) -> List[ProductEntity]:
         query = select(Product)
         if category_slug:
@@ -206,29 +209,29 @@ class SQLAlchemyCatalogRepository(AbstractCatalogRepository):
         if in_stock_only:
             query = query.where(Product.stock > 0, Product.is_available.is_(True))
 
+        filters = list((attributes or {}).items())
+        if attr_key and attr_value:
+            # Preserve the original single-attribute API as an extra AND filter.
+            filters.append((attr_key, attr_value))
+        if filters:
+            dialect = self.db.get_bind().dialect.name
+            for key, value in filters:
+                query = query.where(attribute_matches(dialect, key, value))
+
         if sort == "price_asc":
-            query = query.order_by(Product.price.asc())
+            query = query.order_by(Product.price.asc(), Product.id.asc())
         elif sort == "price_desc":
-            query = query.order_by(Product.price.desc())
+            query = query.order_by(Product.price.desc(), Product.id.asc())
         else:
-            query = query.order_by(Product.created_at.desc())
+            query = query.order_by(Product.created_at.desc(), Product.id.desc())
+
+        # SQL handles filtering, sorting and pagination. AI retrieval
+        # uses limit=None to get all eligible candidate IDs.
+        if limit is not None:
+            query = query.offset((page - 1) * limit).limit(limit)
 
         result = await self.db.execute(query)
-        entities = [self._to_product_entity(model) for model in result.scalars().all()]
-
-        if attr_key and attr_value:
-            entities = [
-                entity
-                for entity in entities
-                if entity.attributes
-                and str(entity.attributes.get(attr_key, "")).lower() == attr_value.lower()
-            ]
-
-        # Internal semantic retrieval needs all SQL-filtered candidates.
-        if limit is None:
-            return entities
-        start = (page - 1) * limit
-        return entities[start : start + limit]
+        return [self._to_product_entity(model) for model in result.scalars().all()]
 
     async def get_product_by_id(self, product_id: int) -> Optional[ProductEntity]:
         result = await self.db.execute(select(Product).where(Product.id == product_id))

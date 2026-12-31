@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.catalog.schemas import ProductOut
+from app.catalog.filters import AttributeFilters
 from typing import Annotated, Literal
 
 
@@ -12,6 +13,7 @@ class SemanticSearchRequest(BaseModel):
     min_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     max_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     in_stock_only: bool = True
+    attributes: AttributeFilters = Field(default_factory=dict)
     limit: int = Field(default=5, ge=1, le=50)
     min_score: float | None = Field(default=None, ge=-1, le=1)
 
@@ -48,6 +50,7 @@ class ProductSearchParameters(BaseModel):
     )
 
     q: str = Field(min_length=1, max_length=1000)
+    attributes: AttributeFilters = Field(default_factory=dict)
 
     brand: str | None = None
 
@@ -141,3 +144,15 @@ class HypotheticalDocumentResult(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     hypothetical_document: str = Field(min_length=1, max_length=1200)
+
+
+class AgentToolTrace(BaseModel):
+    name: str
+    result: dict
+
+
+class AgentResponse(BaseModel):
+    answer: str
+    iterations: int
+    tool_calls: list[AgentToolTrace] = Field(default_factory=list)
+    outcome: Literal["answered", "iteration_limit", "tool_limit"]

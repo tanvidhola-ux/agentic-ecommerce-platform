@@ -203,3 +203,30 @@ Qdrant stores vectors and handles search, updates, deletion and filters. FAISS i
 For small local catalogs, exact search is fine. At scale, ANN trades some recall for speed. HNSW moves through a graph of similar vectors; IVF searches selected clusters; PQ compresses vectors to save memory. We have not configured or benchmarked production ANN here.
 
 **Test:** call semantic-search, hybrid-search and reranked-search with the same query and price filter. Compare IDs, ranks and latency using [evaluation](05-testing.md). Production alternatives include an inverted index or sparse vectors for keyword search and calibrated score fusion.
+
+## Multi-attribute filters
+
+A search can require several attributes at once (e.g. Size=M and Color=Navy).
+In Swagger, the catalog, semantic, hybrid and reranked GET endpoints accept
+an optional JSON object in the `attributes` query parameter:
+
+```json
+{"Size":"M","Color":"Navy"}
+```
+
+Use the usual query and price filters too. The original catalog
+`attr_key` and `attr_value` pair remains supported as an extra AND condition.
+
+Each requested attribute adds an SQL EXISTS predicate over the JSON column
+(SQLite json_each, PostgreSQL json_each_text). All conditions must match.
+String keys and string/numeric scalar values are compared case-insensitively
+for common English catalog values; missing, null, nested and array values do
+not match. Use catalog units and names (M rather than Medium, 16GB rather than
+16 GB). The LLM is instructed to extract exact attributes, but that extraction
+must still be evaluated.
+
+SQL now applies attribute filters, sorting and pagination before returning
+rows. AI retrieval gets all eligible candidates (limit=None) before ranking.
+No migration or vector reindex is needed. These dynamic JSON predicates may
+still scan rows; add measured database indexes or normalized attribute tables
+for much larger catalogs.

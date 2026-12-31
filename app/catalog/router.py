@@ -1,7 +1,7 @@
 # app/catalog/router.py
 import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from typing import List, Optional
 from app.ai.schemas import SemanticSearchHit, SemanticSearchRequest
 from app.ai.retrieval.products.semantic import SemanticSearchService
@@ -10,6 +10,7 @@ from app.catalog.schemas import (
     ProductCreate, ProductOut, ProductDetailOut, ProductUpdate
 )
 from app.catalog.service import CatalogService
+from app.catalog.filters import AttributeFilters
 from app.auth.entities import UserEntity
 from app.core.dependencies import get_catalog_service, require_admin
 from app.ai.retrieval.products.hybrid import HybridSearchService
@@ -18,6 +19,21 @@ from app.ai.retrieval.products.reranked import RerankedSearchService
 from app.ai.schemas import RerankedSearchHit
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])
+
+
+def parse_attribute_filters(
+    attributes: str | None = Query(
+        None, max_length=4000,
+        description='JSON object of exact attribute filters, e.g. {"Size":"M","Color":"Navy"}',
+    ),
+) -> dict[str, str]:
+    if attributes is None:
+        return {}
+    try:
+        return TypeAdapter(AttributeFilters).validate_json(attributes)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="attributes must be a JSON object of non-empty string keys and values (maximum 10).") from exc
+
 
 @router.post("/categories", response_model=CategoryOut, status_code=status.HTTP_201_CREATED)
 async def create_category(
@@ -57,8 +73,9 @@ async def list_products(
     attr_key: Optional[str] = None,
     attr_value: Optional[str] = None,
     sort: Optional[str] = None,
-    page: int = 1,
-    limit: int = 10,
+    page: int = Query(1, ge=1),
+    limit: int = Query(10, ge=1),
+    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
     service: CatalogService = Depends(get_catalog_service)
 ):
     return await service.list_products(
@@ -68,6 +85,7 @@ async def list_products(
         min_price=min_price,
         max_price=max_price,
         in_stock_only=in_stock_only,
+        attributes=attribute_filters,
         attr_key=attr_key,
         attr_value=attr_value,
         sort=sort,
@@ -111,13 +129,14 @@ async def semantic_search(
     category_slug: Optional[str] = None,
     in_stock_only: bool = True,
     min_score: Optional[float] = Query(None, ge=-1, le=1),
+    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
     service: CatalogService = Depends(get_catalog_service),
 ):
     try:
         request = SemanticSearchRequest(
             query=q, max_price=max_price, min_price=min_price, limit=limit,
             brand=brand, category_slug=category_slug, in_stock_only=in_stock_only,
-            min_score=min_score,
+            min_score=min_score, attributes=attribute_filters,
         )
     except ValidationError as exc:
         raise HTTPException(status_code=422, detail=exc.errors(include_context=False, include_url=False)) from exc
@@ -140,6 +159,7 @@ async def hybrid_search(
     brand: str | None = None,
     in_stock_only: bool = True,
     limit: int = Query(5, ge=1, le=50),
+    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
     service: CatalogService = Depends(get_catalog_service)
 ):
 
@@ -151,6 +171,7 @@ async def hybrid_search(
             min_price=min_price,
             max_price=max_price,
             in_stock_only=in_stock_only,
+            attributes=attribute_filters,
             limit=limit
         )
     except ValidationError as exc:
@@ -188,6 +209,7 @@ async def reranked_search(
     brand: Optional[str] = None,
     category_slug: Optional[str] = None,
     in_stock_only: bool = True,
+    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
 
     service: CatalogService = Depends(
         get_catalog_service
@@ -202,7 +224,8 @@ async def reranked_search(
             limit=limit,
             brand=brand,
             category_slug=category_slug,
-            in_stock_only=in_stock_only
+            in_stock_only=in_stock_only,
+            attributes=attribute_filters
         )
 
     except ValidationError as exc:

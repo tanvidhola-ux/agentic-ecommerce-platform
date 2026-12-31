@@ -234,7 +234,7 @@ flowchart TD
 
 ### Corrective retrieval is before generation
 
-EvidenceEvaluator.evaluate(question, context) uses an LLM with EvidenceAssessment schema. It checks whether all requirements can be answered.
+EvidenceEvaluator.evaluate(question, context) uses an LLM with EvidenceAssessment schema. It checks whether all requirements can be answered. A policy that clearly denies a request is sufficient evidence for a negative answer. General tracking instructions can answer where to check, but cannot tell us a customer's actual order status. One missing requirement does not invalidate evidence for other parts.
 
 ```json
 {"status":"partial","missing_queries":["What packaging is required for returns?"]}

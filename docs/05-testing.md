@@ -86,16 +86,31 @@ For a no-answer case there are no required sources, so source precision/recall a
 Run the API with indexed policies first. In a separate PowerShell session:
 
 ```powershell
-$env:ECOMMERCE_EVAL_TOKEN = "<your valid dev access token>"
-python -m evaluation.evaluate_document_rag --label baseline --output document_rag_report_baseline.json
+python -m evaluation.evaluate_document_rag --login --label baseline --output document_rag_report_baseline.json
 # For just source metrics and API latency:
-python -m evaluation.evaluate_document_rag --retrieval-only --label baseline-retrieval
-Remove-Item Env:ECOMMERCE_EVAL_TOKEN
+python -m evaluation.evaluate_document_rag --login --retrieval-only --label baseline-retrieval
 ```
 
-The label describes settings, but does not change them. The current defaults enable document reranking, evidence correction and answer verification. To compare with Advanced RAG, first start the API with direct retrieval and these three switches set to false for a basic RAG baseline. Restart the API with a different mode or judge flags, then repeat with the same dataset/models and a different report name. The default HTTP timeout is 600 seconds for endpoint requests. Choose a different offline judge using --judge-model. Access tokens can expire during slow runs; inspect errors and get a new test token. Reports named document_rag_report*.json are ignored by Git.
+With --login, enter a local development account when prompted. The script keeps the refresh cookie, refreshes an expired access token, retries that question once, and logs out its session after the run. It does not save credentials in reports. Use HTTPS if running against a remote API. For short runs you can still set ECOMMERCE_EVAL_TOKEN and omit --login.
+
+The label describes settings, but does not change them. The current defaults enable document reranking, evidence correction and answer verification. To compare with Advanced RAG, first start the API with direct retrieval and these three switches set to false for a basic RAG baseline. Restart the API with a different mode or judge flags, then repeat with the same dataset/models and a different report name. The default HTTP timeout is 600 seconds for endpoint requests. Choose a different offline judge using --judge-model. Access tokens can expire during slow runs; --login handles refresh automatically. Endpoint latency excludes login, token refresh and the failed authentication request. Reports named document_rag_report*.json are ignored by Git.
 
 Runtime guardrails reject or revise individual answers. Offline evaluation measures the whole system on labeled data. The benchmark answers must not be indexed as knowledge or supplied to the runtime answer generator.
+
+## Test the evidence evaluator alone
+
+[evidence_eval_data.json](../evaluation/evidence_eval_data.json) has 15 manually labeled questions with fixed excerpts: 5 sufficient, 5 partial and 5 insufficient. The expected status and reason are used only for evaluation, not sent to the judge. The excerpts are fixed policy snapshots; review their labels if the policies change.
+
+With Ollama running, first test the packaging case, then run the full benchmark:
+
+```powershell
+python -m evaluation.evaluate_evidence --case packaging --output evidence_eval_report_packaging.json
+python -m evaluation.evaluate_evidence --output evidence_eval_report_baseline.json
+```
+
+This calls the existing EvidenceEvaluator directly; no FastAPI server, authentication, embeddings or Qdrant are required. Use --model to compare an installed judge model. Keep the same labeled cases when comparing models or prompts.
+
+The report shows expected and predicted labels, missing queries, per-class precision/recall/F1, and a confusion matrix (rows are actual labels, columns are predictions). Class scores and accuracy use completed judgments; failed model calls are reported separately, and correct_fraction_of_all_cases counts them as not correct. Review incorrect predictions and unnecessary correction queries before changing prompts. If we use these examples to guide a prompt change, treat the repeated benchmark as a development comparison; use additional unseen questions before claiming the prompt generalizes.
 
 ## Debug common problems
 

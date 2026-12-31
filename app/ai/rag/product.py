@@ -37,6 +37,7 @@ class ProductRAGService:
             query=parameters.q,
             brand=parameters.brand,
             max_price=parameters.max_price,
+            attributes=parameters.attributes,
             limit=5
         )
 

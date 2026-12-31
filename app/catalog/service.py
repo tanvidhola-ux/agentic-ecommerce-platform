@@ -4,6 +4,7 @@ from fastapi import HTTPException, status
 
 from app.catalog.repository import AbstractCatalogRepository
 from app.catalog.entities import CategoryEntity, ProductEntity
+from app.catalog.filters import AttributeFilters
 from app.catalog.schemas import CategoryCreate, ProductCreate, ProductUpdate
 from app.core.events import event_bus
 
@@ -110,6 +111,7 @@ class CatalogService:
         sort: Optional[str] = None,
         page: int = 1,
         limit: Optional[int] = 10,
+        attributes: AttributeFilters | None = None,
     ) -> List[ProductEntity]:
         return await self.repo.list_products(
             category_slug=category_slug,
@@ -118,6 +120,7 @@ class CatalogService:
             min_price=min_price,
             max_price=max_price,
             in_stock_only=in_stock_only,
+            attributes=attributes,
             attr_key=attr_key,
             attr_value=attr_value,
             sort=sort,
@@ -131,5 +134,14 @@ class CatalogService:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Product '{slug}' not found."
+            )
+        return product
+
+    async def get_product_details_by_id(self, product_id: int) -> ProductEntity:
+        product = await self.repo.get_product_by_id(product_id)
+        if not product:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Product not found.",
             )
         return product

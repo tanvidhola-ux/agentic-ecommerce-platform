@@ -1,0 +1,188 @@
+{
+  "excerpts": {
+    "returns": {
+      "source": "return_policy.md",
+      "section": "Return Eligibility",
+      "text": "Electronics can be returned within 7 days of delivery."
+    },
+    "packaging": {
+      "source": "return_policy.md",
+      "section": "Packaging Requirements",
+      "text": "Returned products must include their original packaging,\naccessories and invoice."
+    },
+    "refund": {
+      "source": "return_policy.md",
+      "section": "Refund Processing",
+      "text": "Approved refunds are processed within 5–7 business days\nand credited to the original payment method."
+    },
+    "non_returnable": {
+      "source": "return_policy.md",
+      "section": "Non-returnable Products",
+      "text": "Gift cards and downloadable software are non-returnable."
+    },
+    "delivery": {
+      "source": "shipping_policy.md",
+      "section": "Delivery Time",
+      "text": "Standard delivery takes 3–5 business days base on location."
+    },
+    "charges": {
+      "source": "shipping_policy.md",
+      "section": "Shipping Charges",
+      "text": "Orders above ₹1000 qualify for free standard shipping."
+    },
+    "tracking": {
+      "source": "shipping_policy.md",
+      "section": "Order Tracking",
+      "text": "Customers can track their orders through their order history."
+    }
+  },
+  "cases": [
+    {
+      "id": "packaging",
+      "question": "Can I return a laptop without its original packaging?",
+      "evidence": [
+        "packaging",
+        "returns",
+        "non_returnable"
+      ],
+      "expected_status": "sufficient",
+      "reason": "The packaging rule explicitly requires original packaging. A negative answer is still answerable."
+    },
+    {
+      "id": "refund",
+      "question": "How long does my refund take after approval, and where is it credited?",
+      "evidence": [
+        "refund"
+      ],
+      "expected_status": "sufficient",
+      "reason": "Both the processing time and payment destination are stated."
+    },
+    {
+      "id": "shipping-threshold",
+      "question": "Does an order of ₹900 qualify for free standard shipping under this policy?",
+      "evidence": [
+        "charges",
+        "delivery"
+      ],
+      "expected_status": "sufficient",
+      "reason": "The stated threshold is above ₹1000; ₹900 does not qualify."
+    },
+    {
+      "id": "tracking-instructions",
+      "question": "My parcel hasn't shown up. Where can I check what's happening?",
+      "evidence": [
+        "tracking",
+        "packaging",
+        "returns"
+      ],
+      "expected_status": "sufficient",
+      "reason": "The question asks where to check, not for an actual shipment status."
+    },
+    {
+      "id": "delivery-time",
+      "question": "How long does standard delivery take?",
+      "evidence": [
+        "delivery",
+        "charges"
+      ],
+      "expected_status": "sufficient",
+      "reason": "The delivery time and its location dependence are stated."
+    },
+    {
+      "id": "partial-shipping",
+      "question": "How long does standard delivery take, and what does international shipping cost?",
+      "evidence": [
+        "delivery",
+        "charges"
+      ],
+      "expected_status": "partial",
+      "reason": "Delivery time is available; international shipping cost is not."
+    },
+    {
+      "id": "partial-refund",
+      "question": "How long do approved refunds take, and what is the current status of refund R-123?",
+      "evidence": [
+        "refund"
+      ],
+      "expected_status": "partial",
+      "reason": "General refund processing is available; individual status is not."
+    },
+    {
+      "id": "partial-return",
+      "question": "What packaging is required for returns, and within how many days can electronics be returned?",
+      "evidence": [
+        "packaging"
+      ],
+      "expected_status": "partial",
+      "reason": "Packaging is available; the return window is absent."
+    },
+    {
+      "id": "partial-free-tracking",
+      "question": "What is the free standard shipping threshold, and where do customers track their orders?",
+      "evidence": [
+        "charges"
+      ],
+      "expected_status": "partial",
+      "reason": "The threshold is available; tracking instructions are absent."
+    },
+    {
+      "id": "partial-nonreturnable",
+      "question": "Are gift cards returnable, and how long do approved refunds take?",
+      "evidence": [
+        "non_returnable"
+      ],
+      "expected_status": "partial",
+      "reason": "Gift-card eligibility is available; refund timing is absent."
+    },
+    {
+      "id": "international",
+      "question": "Does the company provide international shipping?",
+      "evidence": [
+        "charges",
+        "delivery"
+      ],
+      "expected_status": "insufficient",
+      "reason": "Standard shipping rules do not establish whether international shipping is available."
+    },
+    {
+      "id": "missing-refund",
+      "question": "How long does an approved refund take?",
+      "evidence": [
+        "delivery",
+        "returns"
+      ],
+      "expected_status": "insufficient",
+      "reason": "Delivery and return time do not answer refund timing."
+    },
+    {
+      "id": "missing-packaging",
+      "question": "Is original packaging required for a return?",
+      "evidence": [
+        "returns",
+        "non_returnable"
+      ],
+      "expected_status": "insufficient",
+      "reason": "Return timing and non-returnable products do not specify packaging."
+    },
+    {
+      "id": "live-order-status",
+      "question": "Has my order O-123 actually shipped yet?",
+      "evidence": [
+        "tracking",
+        "delivery"
+      ],
+      "expected_status": "insufficient",
+      "reason": "Tracking instructions and typical delivery time do not provide the live order status."
+    },
+    {
+      "id": "missing-express-cost",
+      "question": "How much does overnight delivery cost?",
+      "evidence": [
+        "charges",
+        "delivery"
+      ],
+      "expected_status": "insufficient",
+      "reason": "Standard shipping charges and delivery time do not establish overnight costs."
+    }
+  ]
+}

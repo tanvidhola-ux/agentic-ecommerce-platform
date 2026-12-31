@@ -2,7 +2,10 @@
 import logging
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from app.ai.schemas import ChatRequest
+from app.ai.schemas import AgentResponse, ChatRequest
+from app.ai.agent.service import AgentService
+from app.ai.agent.tools.catalog import build_catalog_registry
+from app.ai.agent.tools.policies import build_policy_tool
 from app.ai.llm.client import OllamaClient
 from app.core.dependencies import get_current_user
 from app.auth.entities import UserEntity
@@ -76,3 +79,18 @@ async def document_rag_chat(
             status_code=503,
             detail="Document RAG service unavailable"
         )
+
+@router.post("/agent", response_model=AgentResponse)
+async def agent_chat(
+    req: ChatRequest,
+    user: UserEntity = Depends(get_current_user),
+    catalog: CatalogService = Depends(get_catalog_service),
+):
+    try:
+        registry = build_catalog_registry(catalog)
+        agent = AgentService(registry)
+        registry.register(build_policy_tool(agent.llm))
+        return await agent.chat(req.message)
+    except Exception:
+        logger.exception("Agent request failed")
+        raise HTTPException(status_code=503, detail="Agent service unavailable.")
