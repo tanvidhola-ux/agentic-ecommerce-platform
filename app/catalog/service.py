@@ -63,11 +63,7 @@ class CatalogService:
             category_id=product_data.category_id
         )
         product = await self.repo.create_product(entity)
-        await event_bus.publish("product_upserted", {
-            "id": product.id, "name": product.name, "slug": product.slug,
-            "description": product.description, "price": product.price,
-            "stock": product.stock, "brand": product.brand, "attributes": product.attributes,
-        })
+        await self._publish_product_upserted(product)
         return product
         
 
@@ -75,18 +71,21 @@ class CatalogService:
         product = await self.repo.update_product(
             product_id, data.model_dump(exclude_unset=True)
         )
-        if product:
-            await event_bus.publish("product_upserted", {
-                "id": product.id, "name": product.name, "slug": product.slug,
-                "description": product.description, "price": product.price,
-                "stock": product.stock, "brand": product.brand, "attributes": product.attributes,
-            })
         if not product:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Product with ID {product_id} not found.",
             )
+        await self._publish_product_upserted(product)
         return product
+
+    @staticmethod
+    async def _publish_product_upserted(product: ProductEntity) -> None:
+        await event_bus.publish("product_upserted", {
+            "id": product.id, "name": product.name, "slug": product.slug,
+            "description": product.description, "price": product.price,
+            "stock": product.stock, "brand": product.brand, "attributes": product.attributes,
+        })
 
     async def delete_product(self, product_id: int) -> None:
         deleted = await self.repo.delete_product(product_id)

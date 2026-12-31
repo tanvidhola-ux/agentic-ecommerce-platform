@@ -1,7 +1,7 @@
 """One lazy Qdrant client, embedding model and lock per application process."""
 from threading import RLock
 
-from app.ai.indexing.embeddings import load_embedding_model
+from app.ai.indexing.embeddings import embedding_dimension, load_embedding_model
 from app.core.config import settings
 
 
@@ -19,6 +19,25 @@ class VectorResources:
         self.client = client
         self.model_name = settings.EMBEDDING_MODEL
         self.lock = RLock()
+
+    def ensure_collection(self, collection: str) -> None:
+        """Create a cosine collection or verify its existing vector configuration."""
+        from qdrant_client.models import Distance, VectorParams
+
+        dimension = embedding_dimension(self.model)
+        if dimension is None:
+            raise RuntimeError("Embedding model did not report its dimension")
+        with self.lock:
+            if not self.client.collection_exists(collection):
+                self.client.create_collection(
+                    collection_name=collection,
+                    vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
+                )
+            config = self.client.get_collection(collection).config.params.vectors
+            if not isinstance(config, VectorParams) or (
+                config.size != dimension or config.distance != Distance.COSINE
+            ):
+                raise RuntimeError(f"Vector collection {collection} does not match the embedding model.")
 
 
 _resources = None

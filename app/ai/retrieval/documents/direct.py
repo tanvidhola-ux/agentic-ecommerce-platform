@@ -1,6 +1,6 @@
 """Single dense search using the original question."""
 from app.ai.retrieval.documents.base import (
-    CandidateGroup, RetrievalRequest, RetrievalResult, RetrievalStrategy,
+    CandidateGroup, RetrievalPlan, RetrievalRequest, RetrievalResult, RetrievalStrategy,
 )
 from app.ai.schemas import DocumentRetrievalTrace
 
@@ -19,3 +19,14 @@ class DirectRetrievalStrategy(RetrievalStrategy):
             ),
             groups=[CandidateGroup(query, candidates, limit=3)],
         )
+
+
+async def fallback_to_direct(backend, llm, request, reason):
+    """Reuse the original candidates if expansion fails."""
+    return await DirectRetrievalStrategy(backend, llm).retrieve(
+        RetrievalRequest(
+            question=request.question,
+            plan=RetrievalPlan("direct", (request.question,), reason),
+            initial_candidates=request.initial_candidates,
+        )
+    )

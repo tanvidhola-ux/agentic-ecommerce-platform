@@ -2,12 +2,11 @@ import hashlib
 from uuid import uuid5, NAMESPACE_URL
 
 from qdrant_client.models import (
-    Distance, VectorParams, PointStruct, PointIdsList,
+    PointStruct, PointIdsList,
     FieldCondition, Filter, MatchValue,
 )
 
 from app.core.config import settings
-from app.ai.indexing.embeddings import embedding_dimension
 from app.ai.indexing import vector_store
 
 
@@ -37,30 +36,7 @@ def index_chunks(chunks):
 
     with resources.lock:
 
-        dimension = embedding_dimension(model)
-        if dimension is None:
-            raise RuntimeError("Embedding model did not report its dimension")
-
-        if not client.collection_exists(collection):
-
-            client.create_collection(
-                collection_name=collection,
-                vectors_config=VectorParams(
-                    size=dimension,
-                    distance=Distance.COSINE
-                )
-            )
-
-        config = client.get_collection(
-            collection
-        ).config.params.vectors
-
-        if (
-            not isinstance(config, VectorParams)
-            or config.size != dimension
-            or config.distance != Distance.COSINE
-        ):
-            raise ValueError("Incompatible vector collection")
+        resources.ensure_collection(collection)
 
         # 1. Fetch existing indexed chunks
         existing = {}

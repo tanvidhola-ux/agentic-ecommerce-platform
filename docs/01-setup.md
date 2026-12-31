@@ -54,7 +54,7 @@ Swagger: http://127.0.0.1:8000/docs
 | QDRANT_KNOWLEDGE_COLLECTION | ecommerce_knowledge_v1 (must differ from product collection) |
 | OLLAMA_URL | http://localhost:11434 |
 | OLLAMA_MODEL | qwen2.5:7b |
-| PRODUCT_RAG_USE_RERANKER | false |
+| PRODUCT_RAG_USE_RERANKER | false; enables reranking for Product RAG and agent product search |
 | DOCUMENT_RAG_USE_RERANKER | true |
 | DOCUMENT_RAG_RETRIEVAL_MODE | auto; direct, decomposition, multi_query, hyde also accepted |
 | DOCUMENT_RAG_MULTI_QUERY_MIN_SCORE | unset/None; optional cosine threshold from -1 to 1, calibrate on labeled queries |
@@ -180,6 +180,7 @@ Public = no token; User = valid access token; Admin = admin account; Cookie = re
 | POST | /ai/chat | User | ChatRequest -> reply (not grounded) |
 | POST | /ai/rag | User | ChatRequest -> RAGResponse (product) |
 | POST | /ai/document-rag | User | ChatRequest -> DocumentRAGResponse (policy) |
+| POST | /ai/agent | User | ChatRequest -> AgentResponse (read-only tools) |
 
 The actual API schemas are in Swagger and each module's schemas.py. For example, cart updates use the cart item ID, not the product ID. Order history and cancellation use the returned public order_id, not the SQL row ID.
 

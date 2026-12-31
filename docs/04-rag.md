@@ -13,10 +13,12 @@ Example: "Recommend an HP laptop under 80000 and explain its specifications."
 First LLM call:
 
 ```json
-{"q":"laptop","brand":"HP","max_price":80000}
+{"query":"laptop","brand":"HP","max_price":80000}
 ```
 
-Pydantic checks the output shape. brand and max_price become SQL filters. The remaining phrase is used for retrieval.
+ProductSearchRequest checks the output shape. brand and max_price become SQL filters. The remaining phrase is used for retrieval. The agent uses the same model as its search_products tool schema. Both prompts share PRODUCT_SEARCH_RULES. The same ProductSearchRequest also goes to every catalog search service. The result limit defaults to five, but a customer can ask for up to 50.
+
+The internal field and LLM schema use query. The public Product RAG response still serializes search_parameters.q for compatibility; it also contains the new optional filters. The old ProductSearchParameters and SearchArguments classes are no longer needed. In product_query.py, structured_chat asks the LLM for JSON and validates it using the supplied Pydantic model. The policy planner, query expansion, HyDE and judges reuse the same helper with their own schemas.
 
 ```mermaid
 sequenceDiagram
@@ -26,9 +28,9 @@ sequenceDiagram
     participant H as Hybrid or reranked search
     participant C as CatalogService
     U->>S: Ask for HP laptop under 80000
-    S->>L: Extract ProductSearchParameters
+    S->>L: Extract ProductSearchRequest
     L-->>S: JSON string
-    S->>S: Validate ProductSearchParameters
+    S->>S: Validate ProductSearchRequest
     S->>H: Search with parameters
     H->>C: Apply SQL brand and budget filters
     C-->>H: Eligible products
@@ -288,7 +290,7 @@ $env:DOCUMENT_RAG_USE_ANSWER_VERIFIER = "true"
 python -m uvicorn app.main:app --reload
 ```
 
-By default the optional judges and reranking are off, reducing latency. Product reranking has its own PRODUCT_RAG_USE_RERANKER flag. Citation validation is always on for document RAG. The judge can reuse our OllamaClient or use a different model with JUDGE_MODEL. The Ollama adapter (llm/client.py) sends POST /api/chat with messages, schema if needed, temperature 0 and keep_alive 30m. HTTP timeout defaults to 300 seconds (10 seconds to connect). It does not store conversation memory. Multiple calls can take longer than one timeout.
+By default the optional judges and reranking are off, reducing latency. Product RAG and agent product search share the PRODUCT_RAG_USE_RERANKER flag. Citation validation is always on for document RAG. The judge can reuse our OllamaClient or use a different model with JUDGE_MODEL. The Ollama adapter (llm/client.py) sends POST /api/chat with messages, schema if needed, temperature 0 and keep_alive 30m. HTTP timeout defaults to 300 seconds (10 seconds to connect). It does not store conversation memory. Multiple calls can take longer than one timeout.
 
 Try POST /api/v1/ai/document-rag in Swagger. Response has answer, sources, retrieval and diagnostics. Inspect retrieval.strategy/search_queries/reason, source scores and diagnostics.evidence_status, correction_queries, verification_status, regeneration_attempts, outcome. Sources can appear even when the system abstains.
 

@@ -26,7 +26,7 @@ qdrant_data_v2/
 /env.txt
 
 # Temporary development artifacts
-/semantic-search-fixes.patch
+/*.patch
 /experiments/
 
 # Additional testing caches

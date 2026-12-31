@@ -10,8 +10,9 @@ A FastAPI e-commerce backend with product search and Advanced RAG. Learn the bac
 - Product RAG and Markdown policy RAG.
 - Direct retrieval, decomposition, multi-query, HyDE and adaptive fallback.
 - Optional evidence correction and answer verification, citation checks, and evaluation datasets.
+- Read-only shopping agent with native tool calling for product search, stock and store policies.
 
-The AI endpoints are read-only. Shopping agents, tool execution and memory are next steps. Payments and notifications are simulations, not real transactions.
+The AI endpoints are read-only. Product RAG and the agent share product search, but have separate answer-generation flows. Persistent memory, customer order tools and approved write actions are next steps. Payments and notifications are simulations, not real transactions.
 
 ## Start learning
 
@@ -22,6 +23,7 @@ The AI endpoints are read-only. Shopping agents, tool execution and memory are n
 | [3. AI search and indexing](docs/03-ai-search.md) | Models, Qdrant, indexing, BM25, RRF and reranking |
 | [4. RAG](docs/04-rag.md) | Product and document RAG, retrieval strategies, corrective retrieval and guardrails |
 | [5. Testing](docs/05-testing.md) | Automated tests, evaluation, troubleshooting and next steps |
+| [6. Agent](docs/06-agent.md) | Tool calling, registry, executor, state, product and policy tools |
 
 Each guide uses simple examples, real file and object names, and diagrams.
 

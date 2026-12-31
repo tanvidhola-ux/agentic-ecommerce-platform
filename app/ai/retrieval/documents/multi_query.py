@@ -6,36 +6,25 @@ from pydantic import ValidationError
 from app.ai.query.expansion import generate_query_variations
 from app.ai.ranking.fusion import fuse_document_rankings
 from app.ai.retrieval.documents.base import (
-    CandidateGroup, RetrievalPlan, RetrievalRequest, RetrievalResult, RetrievalStrategy,
+    CandidateGroup, RetrievalRequest, RetrievalResult, RetrievalStrategy,
 )
-from app.ai.retrieval.documents.direct import DirectRetrievalStrategy
+from app.ai.retrieval.documents.direct import fallback_to_direct
 from app.ai.schemas import DocumentRetrievalTrace
 
 logger = logging.getLogger(__name__)
 
 
 class MultiQueryStrategy(RetrievalStrategy):
-    async def _fallback(self, request, reason):
-        # Construct the fallback only if expansion fails; keep prior candidates.
-        direct = DirectRetrievalStrategy(self.backend, self.llm)
-        return await direct.retrieve(
-            RetrievalRequest(
-                question=request.question,
-                plan=RetrievalPlan("direct", (request.question,), reason),
-                initial_candidates=request.initial_candidates,
-            )
-        )
-
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult:
         question = request.question
         try:
             queries = await generate_query_variations(question, self.llm)
         except ValidationError:
             logger.warning("Invalid query expansion; retaining the original search")
-            return await self._fallback(request, "invalid_query_expansion")
+            return await fallback_to_direct(self.backend, self.llm, request, "invalid_query_expansion")
 
         if len(queries) == 1:
-            return await self._fallback(request, "no_distinct_variations")
+            return await fallback_to_direct(self.backend, self.llm, request, "no_distinct_variations")
 
         searches = []
         for i, query in enumerate(queries):

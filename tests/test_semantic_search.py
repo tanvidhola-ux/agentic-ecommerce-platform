@@ -98,9 +98,11 @@ def test_reconcile_removes_orphans(test_semantic_index):
     {"q": " "}, {"q": "coffee", "limit": 0},
     {"q": "coffee", "max_price": -1},
     {"q": "coffee", "min_price": 100, "max_price": 50},
+    {"q": "coffee", "limit": 51},
 ])
-async def test_invalid_search_params(client, params):
-    res = await client.get("/api/v1/catalog/semantic-search", params=params)
+@pytest.mark.parametrize("path", ["semantic-search", "hybrid-search", "reranked-search"])
+async def test_invalid_search_params(client, params, path):
+    res = await client.get(f"/api/v1/catalog/{path}", params=params)
     assert res.status_code == 422
 
 

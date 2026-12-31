@@ -8,9 +8,13 @@ from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql
 
 from app.ai.agent.tools.catalog import build_catalog_registry
+from app.ai.schemas import ProductSearchRequest
 from app.ai.agent.tools.executor import ToolExecutor
 from app.ai.rag.product import ProductRAGService
 from app.ai.ranking import reranker
+from app.ai.llm.prompts import PRODUCT_SEARCH_RULES
+from app.ai.agent.service import SYSTEM_PROMPT
+from pydantic import ValidationError
 from app.catalog.filters import attribute_matches
 from app.catalog.models import Product
 from app.catalog.repository import SQLAlchemyCatalogRepository
@@ -120,7 +124,7 @@ async def test_product_rag_attributes(shirts, monkeypatch):
     monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", False)
     llm = AsyncMock()
     llm.chat.side_effect = [
-        json.dumps({"q": "T-shirt", "max_price": 800,
+        json.dumps({"query": "T-shirt", "max_price": 800,
                     "attributes": {"Size": "M", "Color": "Pink"}}),
         "One matching T-shirt.",
     ]
@@ -135,3 +139,100 @@ def test_postgresql_predicate_compiles_with_bound_parameters():
     assert "EXISTS" in str(compiled)
     assert "pink" in compiled.params.values()
     assert "pink" not in str(compiled)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_reranker", [False, True])
+async def test_agent_and_rag_share_schema_filters_and_retriever(shirts, monkeypatch, use_reranker):
+    catalog, products = shirts
+    monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", use_reranker)
+    model = Mock()
+    model.predict.side_effect = lambda pairs, **kwargs: [1.0] * len(pairs)
+    monkeypatch.setattr(reranker, "get_reranker_model", lambda: model)
+    arguments = {
+        "query": "T-shirt", "category_slug": "clothing", "brand": "Example",
+        "min_price": 500, "max_price": 800, "attributes": {"Size": "M", "Color": "Pink"},
+        "in_stock_only": True, "limit": 1,
+    }
+    llm = AsyncMock()
+    llm.chat.side_effect = [json.dumps(arguments), "One matching T-shirt."]
+    response = await ProductRAGService(catalog, llm=llm).chat("Find a matching shirt")
+    registry = build_catalog_registry(catalog)
+    tool = registry.get("search_products")
+    assert tool.arguments is ProductSearchRequest
+    assert llm.chat.await_args_list[0].kwargs["schema"] == tool.schema()["function"]["parameters"]
+    assert PRODUCT_SEARCH_RULES in llm.chat.await_args_list[0].args[0][0]["content"]
+    assert PRODUCT_SEARCH_RULES in SYSTEM_PROMPT
+    result = await ToolExecutor(registry).execute("search_products", arguments)
+    assert result["ok"] is True
+    assert [p.id for p in response.products] == [products["medium-pink"].id]
+    assert result["data"]["products"] == json.loads(llm.chat.await_args_list[1].args[0][1]["content"])["products"]
+    assert response.search_parameters.query == "T-shirt"
+    assert response.search_parameters.model_dump(by_alias=True)["q"] == "T-shirt"
+    assert llm.chat.await_count == 2
+    assert model.predict.call_count == (2 if use_reranker else 0)
+
+
+@pytest.mark.asyncio
+async def test_agent_search_without_price_is_valid(shirts, monkeypatch):
+    catalog, products = shirts
+    monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", False)
+    result = await ToolExecutor(build_catalog_registry(catalog)).execute("search_products", {
+        "query": "T-shirt", "attributes": {"Size": "M", "Color": "Pink"},
+    })
+    assert result["ok"] is True
+    assert {p["id"] for p in result["data"]["products"]} == {
+        products["medium-pink"].id, products["medium-pink-expensive"].id,
+    }
+
+
+@pytest.mark.parametrize("invalid", [
+    {"limit": 51}, {"limit": 0}, {"max_price": "800"}, {"max_price": -1},
+    {"min_price": 900, "max_price": 800}, {"min_score": 0.5},
+])
+def test_model_search_constraints(invalid):
+    with pytest.raises(ValidationError):
+        ProductSearchRequest(query="T-shirt", **invalid)
+
+
+def test_one_schema_supports_all_result_limits():
+    request = ProductSearchRequest(query="T-shirt")
+    assert request.max_price is None
+    assert request.limit == 5
+    assert ProductSearchRequest.model_json_schema()["required"] == ["query"]
+    for result_limit in (1, 5, 10, 20, 50):
+        assert ProductSearchRequest(query="T-shirt", limit=result_limit).limit == result_limit
+    candidate_request = request.model_copy(update={"limit": 20})
+    assert type(candidate_request) is ProductSearchRequest
+    assert candidate_request.limit == 20
+    assert request.limit == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("use_reranker", [False, True])
+async def test_agent_and_rag_can_request_ten_products(db_session, monkeypatch, use_reranker):
+    catalog = CatalogService(SQLAlchemyCatalogRepository(db_session))
+    category = await catalog.create_category(CategoryCreate(name="Clothing", slug="clothing"))
+    for i in range(12):
+        await catalog.create_product(ProductCreate(
+            name=f"T-shirt {i}", slug=f"shirt-{i}", category_id=category.id,
+            brand="Example", price=100 + i, stock=5,
+        ))
+    monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", use_reranker)
+    model = Mock()
+    model.predict.side_effect = lambda pairs, **kwargs: list(range(len(pairs)))
+    monkeypatch.setattr(reranker, "get_reranker_model", lambda: model)
+    arguments = {"query": "T-shirt", "limit": 10}
+    llm = AsyncMock()
+    llm.chat.side_effect = [json.dumps(arguments), "Here are ten shirts."]
+    response = await ProductRAGService(catalog, llm=llm).chat("Show ten shirts")
+    result = await ToolExecutor(build_catalog_registry(catalog)).execute("search_products", arguments)
+    assert result["ok"] is True
+    assert len(response.products) == len(result["data"]["products"]) == 10
+    assert response.search_parameters.limit == 10
+    assert llm.chat.await_count == 2
+    if use_reranker:
+        assert model.predict.call_count == 2
+        assert all(len(call.args[0]) == 12 for call in model.predict.call_args_list)
+    else:
+        model.predict.assert_not_called()

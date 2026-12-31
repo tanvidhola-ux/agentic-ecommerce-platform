@@ -2,7 +2,7 @@
 from starlette.concurrency import run_in_threadpool
 from app.ai.retrieval.products.hybrid import HybridSearchService
 from app.ai.ranking import reranker
-from app.ai.schemas import SemanticSearchRequest, RerankedSearchHit
+from app.ai.schemas import ProductSearchRequest, RerankedSearchHit
 from app.catalog.service import CatalogService
 
 
@@ -11,16 +11,15 @@ class RerankedSearchService:
     def __init__(self, catalog: CatalogService):
         self.hybrid_service = HybridSearchService(catalog)
 
-    async def search(self, request: SemanticSearchRequest):
+    async def search(self, request: ProductSearchRequest):
 
         candidate_limit = min(
             50,
             max(20, request.limit * 4)
         )
 
-        candidate_request = request.model_copy(
-            update={"limit": candidate_limit}
-        )
+        # Keep the same filters and change only the bounded candidate limit.
+        candidate_request = request.model_copy(update={"limit": candidate_limit})
 
         products = await self.hybrid_service.search(
             candidate_request

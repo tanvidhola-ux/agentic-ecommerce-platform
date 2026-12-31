@@ -3,7 +3,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import TypeAdapter, ValidationError
 from typing import List, Optional
-from app.ai.schemas import SemanticSearchHit, SemanticSearchRequest
+from app.ai.schemas import HybridSearchHit, RerankedSearchHit, SemanticSearchHit, ProductSearchRequest
 from app.ai.retrieval.products.semantic import SemanticSearchService
 from app.catalog.schemas import (
     CategoryCreate, CategoryOut, CategoryDetailOut,
@@ -14,9 +14,7 @@ from app.catalog.filters import AttributeFilters
 from app.auth.entities import UserEntity
 from app.core.dependencies import get_catalog_service, require_admin
 from app.ai.retrieval.products.hybrid import HybridSearchService
-from app.ai.schemas import HybridSearchHit
 from app.ai.retrieval.products.reranked import RerankedSearchService
-from app.ai.schemas import RerankedSearchHit
 
 router = APIRouter(prefix="/catalog", tags=["Product Catalog"])
 
@@ -119,137 +117,63 @@ async def get_product_details(
 ):
     return await service.get_product_details(slug)
 
-@router.get("/semantic-search", response_model=List[SemanticSearchHit])
-async def semantic_search(
+def get_search_request(
     q: str = Query(..., min_length=1, max_length=1000),
-    max_price: Optional[float] = Query(None, gt=0),
-    min_price: Optional[float] = Query(None, ge=0),
+    max_price: float | None = Query(None, gt=0),
+    min_price: float | None = Query(None, ge=0),
     limit: int = Query(5, ge=1, le=50),
-    brand: Optional[str] = None,
-    category_slug: Optional[str] = None,
+    brand: str | None = None,
+    category_slug: str | None = None,
     in_stock_only: bool = True,
-    min_score: Optional[float] = Query(None, ge=-1, le=1),
     attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
-    service: CatalogService = Depends(get_catalog_service),
-):
+) -> ProductSearchRequest:
+    """Validate the common URL parameters for all three search endpoints."""
     try:
-        request = SemanticSearchRequest(
+        return ProductSearchRequest(
             query=q, max_price=max_price, min_price=min_price, limit=limit,
             brand=brand, category_slug=category_slug, in_stock_only=in_stock_only,
-            min_score=min_score, attributes=attribute_filters,
+            attributes=attribute_filters,
         )
     except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors(include_context=False, include_url=False)) from exc
+        raise HTTPException(
+            status_code=422,
+            detail=exc.errors(include_context=False, include_url=False),
+        ) from exc
 
+
+@router.get("/semantic-search", response_model=list[SemanticSearchHit])
+async def semantic_search(
+    min_score: float | None = Query(None, ge=-1, le=1),
+    request: ProductSearchRequest = Depends(get_search_request),
+    service: CatalogService = Depends(get_catalog_service),
+):
+    # The cosine threshold is specific to direct semantic search.
     try:
-        return await SemanticSearchService(service).search(request)
+        return await SemanticSearchService(service).search(request, min_score=min_score)
     except Exception:
         logging.getLogger(__name__).exception("Semantic search failed")
         raise HTTPException(status_code=503, detail="Semantic search unavailable. Check the index.")
 
-@router.get(
-    "/hybrid-search",
-    response_model=list[HybridSearchHit]
-)
+
+@router.get("/hybrid-search", response_model=list[HybridSearchHit])
 async def hybrid_search(
-    q: str = Query(..., min_length=1, max_length=1000),
-    max_price: float | None = Query(None, gt=0),
-    min_price: float | None = Query(None, ge=0),
-    category_slug: str | None = None,
-    brand: str | None = None,
-    in_stock_only: bool = True,
-    limit: int = Query(5, ge=1, le=50),
-    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
-    service: CatalogService = Depends(get_catalog_service)
+    request: ProductSearchRequest = Depends(get_search_request),
+    service: CatalogService = Depends(get_catalog_service),
 ):
-
     try:
-        request = SemanticSearchRequest(
-            query=q,
-            category_slug=category_slug,
-            brand=brand,
-            min_price=min_price,
-            max_price=max_price,
-            in_stock_only=in_stock_only,
-            attributes=attribute_filters,
-            limit=limit
-        )
-    except ValidationError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail=exc.errors(
-                include_context=False,
-                include_url=False
-            )
-        ) from exc
-
-    hybrid_service = HybridSearchService(service)
-
-    try:
-        return await hybrid_service.search(request)
-
+        return await HybridSearchService(service).search(request)
     except Exception:
-        logging.getLogger(__name__).exception(
-            "Hybrid search failed"
-        )
-        raise HTTPException(
-            status_code=503,
-            detail="Hybrid search unavailable"
-        )
+        logging.getLogger(__name__).exception("Hybrid search failed")
+        raise HTTPException(status_code=503, detail="Hybrid search unavailable")
 
-@router.get(
-    "/reranked-search",
-    response_model=List[RerankedSearchHit]
-)
+
+@router.get("/reranked-search", response_model=list[RerankedSearchHit])
 async def reranked_search(
-    q: str = Query(..., min_length=1, max_length=1000),
-    max_price: Optional[float] = Query(None, gt=0),
-    min_price: Optional[float] = Query(None, ge=0),
-    limit: int = Query(5, ge=1, le=50),
-    brand: Optional[str] = None,
-    category_slug: Optional[str] = None,
-    in_stock_only: bool = True,
-    attribute_filters: dict[str, str] = Depends(parse_attribute_filters),
-
-    service: CatalogService = Depends(
-        get_catalog_service
-    )
+    request: ProductSearchRequest = Depends(get_search_request),
+    service: CatalogService = Depends(get_catalog_service),
 ):
-
     try:
-        request = SemanticSearchRequest(
-            query=q,
-            max_price=max_price,
-            min_price=min_price,
-            limit=limit,
-            brand=brand,
-            category_slug=category_slug,
-            in_stock_only=in_stock_only,
-            attributes=attribute_filters
-        )
-
-    except ValidationError as exc:
-
-        raise HTTPException(
-            status_code=422,
-            detail=exc.errors(
-                include_context=False,
-                include_url=False
-            )
-        ) from exc
-
-    try:
-        return await RerankedSearchService(
-            service
-        ).search(request)
-
+        return await RerankedSearchService(service).search(request)
     except Exception:
-
-        logging.getLogger(__name__).exception(
-            "Reranked search failed"
-        )
-
-        raise HTTPException(
-            status_code=503,
-            detail="Reranked search unavailable"
-        )
+        logging.getLogger(__name__).exception("Reranked search failed")
+        raise HTTPException(status_code=503, detail="Reranked search unavailable")

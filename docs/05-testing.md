@@ -132,6 +132,15 @@ Do not share real tokens or private data from logs.
 
 ## What to learn next
 
-We have a backend and Advanced RAG workflow. First run real-model evaluations, including unsupported questions, compare retrieval strategies and tune any thresholds using labels. Then we will build agents using typed tools, a bounded loop, state and memory, backend permission checks, confirmation before purchases, tracing and evaluation. LangGraph, MCP and multi-agent designs come later.
+We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, persistent conversation memory, confirmation before purchases, tracing and agent evaluation. LangGraph, MCP and multi-agent designs come later.
 
 Production work also includes real provider integrations, durable events, safer concurrency and deployment security. Do not call the current prototype production-ready.
+
+
+## Shared search regression checks
+
+```powershell
+python -m pytest tests/test_attribute_filters.py tests/test_agent.py tests/test_ai_architecture.py tests/test_semantic_search.py -q
+```
+
+These check that RAG and the agent use exactly the same JSON schema, apply the same hard filters, and use the same reranker setting. They also check missing price filters, limits from 1 to 50, larger requested result counts, public search endpoints and Qdrant collection configuration. They use simulated LLM responses and an in-memory database/index. Run Swagger with your actual Ollama model to check tool choice and extraction accuracy.

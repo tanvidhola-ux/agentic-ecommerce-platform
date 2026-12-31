@@ -49,6 +49,23 @@ def test_lazy_resources_shared_between_indexes(monkeypatch, test_semantic_index)
     client_loader.assert_called_once()
 
 
+@pytest.mark.parametrize("collection_setting", ["QDRANT_COLLECTION", "QDRANT_KNOWLEDGE_COLLECTION"])
+def test_shared_collection_check_rejects_wrong_vector_dimension(test_semantic_index, collection_setting):
+    from qdrant_client.models import Distance, VectorParams
+
+    resources = test_semantic_index.resources
+    collection = getattr(settings, collection_setting)
+    resources.client.create_collection(
+        collection_name=collection,
+        vectors_config=VectorParams(size=5, distance=Distance.COSINE),
+    )
+    with pytest.raises(RuntimeError, match="does not match the embedding model"):
+        if collection_setting == "QDRANT_COLLECTION":
+            test_semantic_index.upsert([{"id": 1, "name": "Laptop"}])
+        else:
+            index_chunks([{"chunk_id": "a:1", "section": "Return", "text": "Returns", "source": "a"}])
+
+
 @pytest.mark.asyncio
 async def test_lifespan_closes_shared_client_and_recreates_on_next_use(monkeypatch):
     from app.main import app
@@ -155,7 +172,7 @@ async def test_pipeline_dispatches_injected_strategy_without_algorithm_logic():
 async def test_product_rag_works_with_both_retrievers(monkeypatch, admin_client, use_reranker):
     monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", use_reranker)
     llm = Mock(chat=AsyncMock(side_effect=[
-        '{"q":"laptop","brand":"HP","max_price":80000}',
+        '{"query":"laptop","brand":"HP","max_price":80000}',
         "HP Laptop is available.",
     ]))
     monkeypatch.setattr(product, "OllamaClient", lambda: llm)
@@ -176,6 +193,8 @@ async def test_product_rag_works_with_both_retrievers(monkeypatch, admin_client,
     assert response.status_code == 200, response.text
     data = response.json()
     assert data["answer"] == "HP Laptop is available."
+    assert data["search_parameters"]["q"] == "laptop"
+    assert llm.chat.await_args_list[0].kwargs["schema"]["required"] == ["query"]
     assert [item["id"] for item in data["products"]] == [created.json()["id"]]
     if use_reranker:
         assert data["products"][0]["reranker_score"] == 2.0

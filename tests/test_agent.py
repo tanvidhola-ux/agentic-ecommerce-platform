@@ -10,7 +10,8 @@ from pydantic import ValidationError
 from app.ai.agent import service as agent_module
 from app.ai.agent.service import AgentService
 from app.ai.agent.tools.base import Tool
-from app.ai.agent.tools.catalog import StockArguments, SearchArguments, build_catalog_registry
+from app.ai.agent.tools.catalog import StockArguments, build_catalog_registry
+from app.ai.schemas import ProductSearchRequest
 from app.ai.agent.tools.executor import ToolExecutor
 from app.ai.agent.tools.registry import ToolRegistry
 from app.ai.llm.client import OllamaClient
@@ -66,9 +67,11 @@ def test_registry_schema_and_duplicate():
                                      {"product_id": -1}, {"product_id": 5, "user_id": 20}, None])
 async def test_invalid_arguments_never_execute(arguments):
     registry, handler = mock_registry()
-    assert await ToolExecutor(registry).execute("get_product_stock", arguments) == {
-        "ok": False, "error": "invalid_arguments"
-    }
+    result = await ToolExecutor(registry).execute("get_product_stock", arguments)
+    assert result["ok"] is False
+    assert result["error"] == "invalid_arguments"
+    assert result["details"]
+    assert all("input" not in detail and "url" not in detail for detail in result["details"])
     handler.assert_not_called()
 
 
@@ -211,4 +214,4 @@ async def test_ollama_adapter_retains_old_chat_contract(monkeypatch):
 
 def test_search_invalid_price_range():
     with pytest.raises(ValidationError):
-        SearchArguments(query="laptop", min_price=100, max_price=50)
+        ProductSearchRequest(query="laptop", min_price=100, max_price=50)

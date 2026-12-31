@@ -1,6 +1,7 @@
 """Plan policy retrieval; the model proposes a strategy, Python enforces it."""
 from app.ai.schemas import QueryDecompositionResult, RetrievalStrategy
 from app.ai.llm.prompts import DOCUMENT_RETRIEVAL_PLANNER_PROMPT
+from app.ai.llm.structured import structured_chat
 
 
 def _explicit_policy_queries(message: str) -> dict[str, str]:
@@ -20,17 +21,9 @@ def _explicit_policy_queries(message: str) -> dict[str, str]:
 
 async def plan_document_query(message: str, llm) -> tuple[RetrievalStrategy, list[str]]:
     """Return one strategy and independent requirements, not generated answers."""
-    messages = [
-        {
-            "role": "system",
-            "content": DOCUMENT_RETRIEVAL_PLANNER_PROMPT
-        },
-        {"role": "user", "content": message},
-    ]
-    content = await llm.chat(
-        messages, schema=QueryDecompositionResult.model_json_schema()
+    result = await structured_chat(
+        llm, DOCUMENT_RETRIEVAL_PLANNER_PROMPT, message, QueryDecompositionResult
     )
-    result = QueryDecompositionResult.model_validate_json(content)
 
     # The explicit rules override only known matching policy topics.
     explicit = _explicit_policy_queries(message)
@@ -57,9 +50,3 @@ async def plan_document_query(message: str, llm) -> tuple[RetrievalStrategy, lis
     if result.strategy == "multi_query":
         return "multi_query", [message]
     return "direct", [message]
-
-
-async def decompose_query(message, llm):
-    """Compatibility wrapper for callers that only need subqueries."""
-    _, queries = await plan_document_query(message, llm)
-    return queries

@@ -2,10 +2,11 @@ from starlette.concurrency import run_in_threadpool
 
 from app.ai.indexing import product_index
 from app.ai.ranking.fusion import reciprocal_rank_fusion
+from app.ai.retrieval.products.common import eligible_products
 from app.ai.retrieval.products.keyword import keyword_search
 
 from app.ai.schemas import (
-    SemanticSearchRequest,
+    ProductSearchRequest,
     HybridSearchHit
 )
 
@@ -18,25 +19,10 @@ class HybridSearchService:
     def __init__(self, catalog: CatalogService):
         self.catalog = catalog
 
-    async def search(self, request: SemanticSearchRequest):
+    async def search(self, request: ProductSearchRequest):
 
-        # Step 1: Fetch eligible products
-        products = await self.catalog.list_products(
-            category_slug=request.category_slug,
-            brand=request.brand,
-            min_price=request.min_price,
-            max_price=request.max_price,
-            in_stock_only=request.in_stock_only,
-            attributes=request.attributes,
-            limit=None
-        )
-
-        # Step 2: Exclude unavailable products
-        by_id = {
-            p.id: p
-            for p in products
-            if p.id is not None and p.is_available
-        }
+        # Fetch live SQL-approved products before searching either index.
+        by_id = await eligible_products(self.catalog, request)
 
         if not by_id:
             return []

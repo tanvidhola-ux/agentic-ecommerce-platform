@@ -3,6 +3,7 @@ import json
 
 from app.ai.evaluation.schemas import EvidenceAssessment
 from app.ai.llm.prompts import DOCUMENT_EVIDENCE_PROMPT
+from app.ai.llm.structured import structured_chat
 
 
 class EvidenceEvaluator:
@@ -10,13 +11,8 @@ class EvidenceEvaluator:
         self.llm = llm
 
     async def evaluate(self, question: str, context: list[dict]) -> EvidenceAssessment:
-        reply = await self.llm.chat(
-            [
-                {"role": "system", "content": DOCUMENT_EVIDENCE_PROMPT},
-                {"role": "user", "content": json.dumps(
-                    {"question": question, "context": context}, ensure_ascii=False
-                )},
-            ],
-            schema=EvidenceAssessment.model_json_schema(),
+        return await structured_chat(
+            self.llm, DOCUMENT_EVIDENCE_PROMPT,
+            json.dumps({"question": question, "context": context}, ensure_ascii=False),
+            EvidenceAssessment,
         )
-        return EvidenceAssessment.model_validate_json(reply)

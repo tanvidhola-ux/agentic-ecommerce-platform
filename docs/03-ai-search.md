@@ -159,7 +159,7 @@ flowchart TD
 
 Example: "laptop for coding" may retrieve a product with description "everyday productivity".
 
-SemanticSearchService fetches eligible products through CatalogService. QdrantSemanticIndex.search embeds the query and calls Qdrant with allowed product IDs and embedding model filter. The blocking operation runs in a worker thread. It returns IDs and cosine similarity scores. The service maps IDs back to live SQL details. There is no generative LLM call. If no eligible rows, it returns an empty list.
+SemanticSearchService and HybridSearchService call eligible_products in retrieval/products/common.py, which fetches eligible products through CatalogService. QdrantSemanticIndex.search embeds the query and calls Qdrant with allowed product IDs and embedding model filter. The blocking operation runs in a worker thread. It returns IDs and cosine similarity scores. The service maps IDs back to live SQL details. There is no generative LLM call. If no eligible rows, it returns an empty list.
 
 Cosine compares vector direction. Higher scores mean more similar for that search, not a probability. A min_score filter is available on the semantic endpoint.
 
@@ -187,6 +187,8 @@ Do not add cosine and BM25 scores: they measure different things. RRF uses rank 
 | HP Victus | 1 | 1 | 0.032787 |
 | Dell Inspiron | 3 | 2 | 0.032002 |
 | Lenovo IdeaPad | 2 | 3 | 0.032002 |
+
+Both Product RAG and agent search use get_product_retriever(catalog) in retrieval/products/factory.py. With PRODUCT_RAG_USE_RERANKER=false they use hybrid search; true adds reranking. The separate catalog search endpoints still select their requested algorithms directly.
 
 We retrieve a bigger candidate set before returning the final top products: min(number eligible, max(20, limit * 4)). Missing products in one ranking receive no contribution from that list. The score is not a probability.
 
@@ -230,3 +232,10 @@ rows. AI retrieval gets all eligible candidates (limit=None) before ranking.
 No migration or vector reindex is needed. These dynamic JSON predicates may
 still scan rows; add measured database indexes or normalized attribute tables
 for much larger catalogs.
+
+
+## Shared search parameters
+
+ProductSearchRequest (app/ai/schemas.py) is the one input model for Product RAG, the search_products tool and all three catalog search endpoints. It contains query, exact SQL filters, attributes and a limit from 1 to 50 (default 5). Reranking copies the same request with a larger candidate limit, then returns the original requested count at most. The cosine threshold min_score belongs only to direct semantic search, so the semantic endpoint passes it separately to SemanticSearchService.search.
+
+The public catalog GET routes still use q in the URL. Their common get_search_request dependency parses the filters once. VectorResources.ensure_collection checks the embedding dimension and cosine distance for both Qdrant collections; their indexing and payloads remain separate.

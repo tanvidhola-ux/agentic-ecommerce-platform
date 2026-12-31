@@ -27,50 +27,33 @@ Output: {"strategy":"decomposition","requirements":[{"topic":"Shipping Charges",
 
 MULTI_QUERY_PROMPT = """Generate two alternative search queries for the SAME information requirement. Use different wording and useful synonyms, preserve all constraints, do not add facts, do not decompose and do not answer the question."""
 
-PRODUCT_ATTRIBUTE_RULES = (
-    "For explicit required product attributes, provide an attributes object "
-    "with string keys and string values; all entries must match. "
-    "Examples: RAM=16GB, Storage=512GB, Color=Pink, Size=M for medium clothing. "
-    'For "medium-size pink T-shirt", use {"Size":"M","Color":"Pink"}. '
-    "Keep the product type and use case in the search phrase. "
-    "Do not invent attributes or put soft preferences into hard filters. "
-    "Use an empty object or omit attributes when none are required."
+PRODUCT_SEARCH_RULES = """
+Rules for product search parameters:
+- Always include query: the product type and intended use, even when filters are present.
+- Extract explicitly required brand and price bounds into brand, min_price and max_price.
+- Use null or omit optional filters when not specified. Never invent filter values.
+- Keep soft preferences in query, not in hard filters.
+- Put required attributes in an attributes object with string keys and values. All must match.
+  Use catalog units such as RAM=16GB, Storage=512GB, Color=Pink and Size=M.
+  Do not invent attributes. Omit attributes or use an empty object if none are required.
+- Set category_slug only if the customer supplies a known catalog slug; otherwise omit it.
+- Prices are in INR. Keep in_stock_only true unless the customer asks for out-of-stock products.
+- Omit limit to use the default of five. If the customer requests a specific number,
+  set that limit between 1 and 50. Do not claim results are exhaustive.
+
+Examples (search arguments):
+Find an HP laptop under 80000: {"query":"laptop","brand":"HP","max_price":80000}
+Samsung monitor under 30000: {"query":"monitor","brand":"Samsung","max_price":30000}
+Dell laptop: {"query":"laptop","brand":"Dell"}
+Headphones under 5000: {"query":"headphones","max_price":5000}
+Laptop, preferably HP: {"query":"laptop, preferably HP"}
+Medium pink T-shirt: {"query":"T-shirt","attributes":{"Size":"M","Color":"Pink"}}
+"""
+
+PRODUCT_QUERY_PROMPT = (
+    "Extract product search parameters. Return only the JSON object matching the schema. "
+    "Do not answer the customer.\n" + PRODUCT_SEARCH_RULES
 )
-
-PRODUCT_QUERY_PROMPT = """
-Extract product search parameters.
-
-Rules:
-- q: Product type and desired features.
-- brand: Explicitly requested manufacturer.
-- max_price: Maximum budget in INR.
-- Missing brand and max_price filters must be null.
-- Do not invent values.
-- Soft brand preferences belong in q, not brand.
-- Attributes are optional; use an empty object when none are required.
-
-Examples:
-
-User: Samsung monitor under 30000
-Output:
-{"q": "monitor", "brand": "Samsung", "max_price": 30000}
-
-User: Dell laptop
-Output:
-{"q": "laptop", "brand": "Dell", "max_price": null}
-
-User: Headphones under 5000
-Output:
-{"q": "headphones", "brand": null, "max_price": 5000}
-
-User: Laptop, preferably HP
-Output:
-{"q": "laptop, preferably HP", "brand": null, "max_price": null}
-
-User: Medium pink T-shirt
-Output:
-{"q":"T-shirt","brand":null,"max_price":null,"attributes":{"Size":"M","Color":"Pink"}}
-""" + "\n" + PRODUCT_ATTRIBUTE_RULES
 
 PRODUCT_RAG_PROMPT = """
 You are an e-commerce shopping assistant.

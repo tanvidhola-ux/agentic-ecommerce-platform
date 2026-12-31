@@ -6,7 +6,6 @@ from typing import Any, Mapping
 
 from app.core.config import settings
 
-from app.ai.indexing.embeddings import embedding_dimension
 from app.ai.indexing import vector_store
 
 
@@ -41,21 +40,7 @@ class QdrantSemanticIndex:
         self.model_name = self.resources.model_name
 
     def ensure_collection(self):
-        from qdrant_client.models import Distance, VectorParams
-
-        dimension = embedding_dimension(self.model)
-        if dimension is None:
-            raise RuntimeError("Embedding model did not report its dimension")
-        if not self.client.collection_exists(self.collection):
-            self.client.create_collection(
-                collection_name=self.collection,
-                vectors_config=VectorParams(size=dimension, distance=Distance.COSINE),
-            )
-        config = self.client.get_collection(self.collection).config.params.vectors
-        if not isinstance(config, VectorParams) or (
-            config.size != dimension or config.distance != Distance.COSINE
-        ):
-            raise RuntimeError("Vector collection configuration does not match the embedding model.")
+        self.resources.ensure_collection(self.collection)
 
     def upsert(self, products: list[Mapping[str, Any]]) -> int:
         """Batch encode only new or changed semantic content."""

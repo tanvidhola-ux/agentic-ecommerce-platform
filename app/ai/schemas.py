@@ -4,18 +4,36 @@ from app.catalog.filters import AttributeFilters
 from typing import Annotated, Literal
 
 
-class SemanticSearchRequest(BaseModel):
-    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+class ProductSearchRequest(BaseModel):
+    """Common parameters for all product search entry points."""
 
-    query: str = Field(min_length=1, max_length=1000)
-    category_slug: str | None = None
-    brand: str | None = None
-    min_price: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    max_price: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
+    # Keep the existing public RAG response key q; internal/LLM schemas use query.
+    query: str = Field(
+        min_length=1, max_length=1000, serialization_alias="q",
+        description="Product type and intended use. Extract explicit filters separately.",
+    )
+    category_slug: str | None = Field(
+        default=None, min_length=1, max_length=100,
+        description="Known catalog category slug, if explicitly specified.",
+    )
+    brand: str | None = Field(
+        default=None, min_length=1, max_length=100,
+        description="Brand required by the customer, such as HP, Dell or Samsung.",
+    )
+    min_price: float | None = Field(
+        default=None, ge=0, allow_inf_nan=False, description="Explicit minimum price in INR.",
+    )
+    max_price: float | None = Field(
+        default=None, gt=0, allow_inf_nan=False, description="Explicit maximum price in INR.",
+    )
     in_stock_only: bool = True
-    attributes: AttributeFilters = Field(default_factory=dict)
+    attributes: AttributeFilters = Field(
+        default_factory=dict,
+        description="Required attribute names and string values. All must match.",
+    )
     limit: int = Field(default=5, ge=1, le=50)
-    min_score: float | None = Field(default=None, ge=-1, le=1)
 
     @model_validator(mode="after")
     def valid_price_range(self):
@@ -42,30 +60,11 @@ class RerankedSearchHit(HybridSearchHit):
     reranker_score: float
     hybrid_rank: int
 
-class ProductSearchParameters(BaseModel):
-
-    model_config = ConfigDict(
-        extra="forbid",
-        str_strip_whitespace=True
-    )
-
-    q: str = Field(min_length=1, max_length=1000)
-    attributes: AttributeFilters = Field(default_factory=dict)
-
-    brand: str | None = None
-
-    max_price: float | None = Field(
-        default=None,
-        gt=0,
-        allow_inf_nan=False
-    )
-
-
 class RAGResponse(BaseModel):
 
     answer: str
 
-    search_parameters: ProductSearchParameters
+    search_parameters: ProductSearchRequest
 
     products: list[RerankedSearchHit | HybridSearchHit]
 

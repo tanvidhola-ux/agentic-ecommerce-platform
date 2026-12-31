@@ -1,6 +1,7 @@
 from starlette.concurrency import run_in_threadpool
 from app.ai.indexing import product_index
-from app.ai.schemas import SemanticSearchRequest, SemanticSearchHit
+from app.ai.retrieval.products.common import eligible_products
+from app.ai.schemas import ProductSearchRequest, SemanticSearchHit
 from app.catalog.schemas import ProductOut
 from app.catalog.service import CatalogService
 
@@ -10,25 +11,17 @@ class SemanticSearchService:
         self.catalog = catalog
         self.index = index
 
-    async def search(self, request: SemanticSearchRequest) -> list[SemanticSearchHit]:
-        # SQL is authoritative for current catalog values, not the vector index.
-        candidates = await self.catalog.list_products(
-            category_slug=request.category_slug,
-            brand=request.brand,
-            min_price=request.min_price,
-            max_price=request.max_price,
-            in_stock_only=request.in_stock_only,
-            attributes=request.attributes,
-            limit=None,
-        )
-        by_id = {p.id: p for p in candidates if p.id is not None and p.is_available}
+    async def search(
+        self, request: ProductSearchRequest, *, min_score: float | None = None
+    ) -> list[SemanticSearchHit]:
+        by_id = await eligible_products(self.catalog, request)
         if not by_id:
             return []
 
         def rank():
             index = self.index if self.index is not None else product_index.get_index()
             return index.search(
-                request.query, list(by_id), request.limit, request.min_score
+                request.query, list(by_id), request.limit, min_score
             )
 
         hits = await run_in_threadpool(rank)

@@ -19,14 +19,14 @@ class ToolExecutor:
             )
         except ValidationError as exc:
             return {
-        "ok": False,
-        "error": "invalid_arguments",
-        "details": exc.errors(
-            include_url=False,
-            include_input=False,
-            include_context=False
-        )
-    }
+                "ok": False,
+                "error": "invalid_arguments",
+                "details": exc.errors(
+                    include_url=False,
+                    include_input=False,
+                    include_context=False,
+                ),
+            }
 
         try:
             data = await tool.handler(**validated.model_dump())

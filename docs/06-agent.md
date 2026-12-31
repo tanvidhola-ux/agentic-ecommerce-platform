@@ -33,7 +33,7 @@ sequenceDiagram
             A->>E: Tool name and arguments
             E->>E: Registry lookup and validation
             E->>T: Execute registered handler
-            T->>C: Live catalog lookup or hybrid search
+            T->>C: Live catalog lookup or shared product retrieval
             C-->>T: Product data
             T-->>E: Structured data
             E-->>A: Tool result
@@ -55,7 +55,7 @@ sequenceDiagram
 | `app/ai/agent/state.py` | Messages, iteration count and executed tool results |
 | `app/ai/agent/service.py` | Repeatedly calls the LLM and executes requested tools |
 
-Stock is read from SQL, not Qdrant. Product search reuses existing hybrid retrieval with SQL filters. We execute tools sequentially because the request shares a SQLAlchemy session.
+Stock is read from SQL, not Qdrant. Product search reuses hybrid retrieval with SQL filters and optional reranking. Both Product RAG and the search_products tool use ProductSearchRequest and the same product search rules. We execute tools sequentially because the request shares a SQLAlchemy session.
 
 The endpoint is authenticated and exposes read-only catalog and policy retrieval tools. Admin routes have their own authorization dependencies, which a direct service call would bypass; no write/admin handlers are registered. A valid argument can still be hallucinated, so do not treat schema validation as factual verification.
 
@@ -68,6 +68,24 @@ python -m pytest tests/test_agent.py -q
 ```
 
 Tests use simulated LLM responses and an in-memory database/index. They test orchestration, not actual model accuracy.
+
+### Shared product search code
+
+```mermaid
+flowchart TD
+    A["Product RAG query rewriting"] --> C["ProductSearchRequest"]
+    B["Agent tool arguments"] --> C
+    C --> D["get_product_retriever"]
+    D --> E["SQL filters then hybrid search"]
+    E --> F["Optional reranking"]
+    F --> G["Product data"]
+    G --> H["Product RAG answer"]
+    G --> I["Agent tool result"]
+```
+
+The LLM produces the search arguments; Pydantic validates them. The agent does not make a separate query-rewriting LLM call. Both AI paths use the same retrieval choice, controlled by PRODUCT_RAG_USE_RERANKER (false by default). Neither search tool generates a separate answer.
+
+The tool and every product retriever use the same ProductSearchRequest. Limit defaults to five and can be set from 1 to 50. Reranking makes a copy with a larger candidate limit and returns at most the original requested count. A larger requested result count increases the LLM context size.
 
 ### Product attributes
 
