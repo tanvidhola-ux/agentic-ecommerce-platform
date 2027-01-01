@@ -6,6 +6,7 @@ from app.core.config import settings
 async_engine = create_async_engine(
     settings.DATABASE_URL,
     echo=True,
+    hide_parameters=True,  # Do not log message text, credentials or other SQL parameter values.
     future=True
 )
 

@@ -117,5 +117,6 @@ async def test_agent_combines_product_and_policy(user_client, db_session, monkey
     assert "[return_policy.md:1]" in data["answer"]
     schemas = llm.requests[0][1]
     assert {t["function"]["name"] for t in schemas} == {
-        "search_products", "get_product_stock", "search_policy",
+        "search_products", "get_product_stock", "search_policy", "search_memory",
+        "save_memory", "forget_memory",
     }

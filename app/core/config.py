@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     RERANKER_MODEL: str = "cross-encoder/ms-marco-MiniLM-L6-v2"
     QDRANT_COLLECTION: str = "ecommerce_products_v2"
     QDRANT_KNOWLEDGE_COLLECTION: str = "ecommerce_knowledge_v1"
+    QDRANT_MEMORY_COLLECTION: str = "ecommerce_user_memories_v1"
     PRODUCT_RAG_USE_RERANKER: bool = False
 
     DOCUMENT_RAG_USE_RERANKER: bool = True
@@ -36,6 +37,7 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT_SECONDS: float = Field(default=300, gt=0, allow_inf_nan=False)
     QDRANT_PATH: str = str(BASE_DIR / "qdrant_data_v2")
     QDRANT_URL: str = ""
+    AGENT_HISTORY_TURNS: int = Field(default=5, ge=0, le=20)
     OLLAMA_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:7b"
     

@@ -132,7 +132,7 @@ Do not share real tokens or private data from logs.
 
 ## What to learn next
 
-We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, persistent conversation memory, confirmation before purchases and richer tracing. LangGraph, MCP and multi-agent designs come later.
+We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, long-term memory, confirmation before purchases and richer tracing. LangGraph, MCP and multi-agent designs come later.
 
 Production work also includes real provider integrations, durable events, safer concurrency and deployment security. Do not call the current prototype production-ready.
 
@@ -192,3 +192,33 @@ faithfulness, completeness, irrelevant details and false claims of actions
 manually; those are not automatically graded here. The report leaves
 manual_review empty for you to fill. Keep local reports private and do not
 commit them. There are no additional judge calls.
+
+
+## Conversation memory tests
+
+```powershell
+python -m pytest tests/test_conversation_memory.py -q
+```
+
+These tests cover follow-up context, fresh conversations, the sliding window,
+stored history, pagination, invalid IDs, ownership, deletion, a failed
+model call, citation-blocked replies and stale conversation updates.
+The LLM responses are simulated. To check actual model understanding, send a
+product request followed by a question using "it" and the same conversation ID
+in Swagger; inspect the answer and tool calls.
+
+
+## Long-term memory tests
+
+```powershell
+python -m pytest tests/test_semantic_memory.py -q
+```
+
+These tests check save, update, semantic search, deletion, user isolation and
+argument validation using in-memory Qdrant, fake embeddings and fake LLM
+responses. They also simulate recalling a preference in a new conversation.
+They do not measure the actual model's tool selection accuracy.
+
+Use the examples in [Agent](06-agent.md#long-term-semantic-memory) to test
+the real model. Inspect the tool trace and the stored memory using
+GET /api/v1/ai/memories rather than relying on the final answer alone.
