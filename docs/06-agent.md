@@ -10,7 +10,7 @@ Start Ollama and the API as described in [Setup](01-setup.md). Use a tool-capabl
 {"message": "How many units of product 5 are in stock?"}
 ```
 
-The result includes the answer, number of LLM iterations, actual tool results and an outcome. Test also "Hello", a nonexistent product ID, and "Find HP laptops under 80000". The answer depends on your database.
+The result includes the answer, number of LLM iterations, proposed tool arguments, actual tool results and an outcome. Test also "Hello", a nonexistent product ID, and "Find HP laptops under 80000". The answer depends on your database.
 
 ## How it works
 
@@ -39,6 +39,7 @@ sequenceDiagram
             E-->>A: Tool result
             A->>A: Append result to messages
         else Final text
+            A->>A: Check bracketed citation IDs
             A-->>R: Answer and trace
         end
     end
@@ -54,6 +55,7 @@ sequenceDiagram
 | `app/ai/agent/tools/catalog.py` | Adapters to product search and stock lookup |
 | `app/ai/agent/state.py` | Messages, iteration count and executed tool results |
 | `app/ai/agent/service.py` | Repeatedly calls the LLM and executes requested tools |
+| `app/ai/agent/citations.py` | Checks citations against retrieved policy IDs |
 
 Stock is read from SQL, not Qdrant. Product search reuses hybrid retrieval with SQL filters and optional reranking. Both Product RAG and the search_products tool use ProductSearchRequest and the same product search rules. We execute tools sequentially because the request shares a SQLAlchemy session.
 
@@ -115,4 +117,29 @@ can call search_products and search_policy in one request. The iterations
 field counts outer agent LLM calls, not additional planner/expansion calls
 inside the document retrieval pipeline. Use direct retrieval to avoid
 planner calls; optional reranking still follows its existing setting.
-Policy citation correctness is instructed, not independently verified yet.
+### Citation guard
+
+After the LLM returns its final answer, the agent collects the source IDs from
+all successful search_policy calls and checks bracketed citations against them.
+
+- A reference to a retrieved ID passes.
+- A made-up or malformed bracketed citation fails. The agent returns a safe
+  message with outcome=invalid_citation instead of that answer.
+- An answer without a citation is allowed (for example, a greeting).
+
+The check uses Python, not another LLM. It does not check whether a real source
+supports a claim or whether all policy claims are cited. It only recognizes our
+bracketed citation format, so unbracketed references can escape this check.
+The whole answer is withheld on failure, even if part of it was correct.
+Unsupported operations remain unavailable in the tool registry; the prompt
+also asks the model not to claim or promise them.
+
+## Evaluate the agent
+
+Run one case first with the local server running:
+
+```powershell
+python -m evaluation.evaluate_agent --login --case mixed
+```
+
+See [Testing](05-testing.md) for the full benchmark and how to read its report.

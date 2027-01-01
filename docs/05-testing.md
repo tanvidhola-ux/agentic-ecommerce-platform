@@ -132,7 +132,7 @@ Do not share real tokens or private data from logs.
 
 ## What to learn next
 
-We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, persistent conversation memory, confirmation before purchases, tracing and agent evaluation. LangGraph, MCP and multi-agent designs come later.
+We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, persistent conversation memory, confirmation before purchases and richer tracing. LangGraph, MCP and multi-agent designs come later.
 
 Production work also includes real provider integrations, durable events, safer concurrency and deployment security. Do not call the current prototype production-ready.
 
@@ -144,3 +144,51 @@ python -m pytest tests/test_attribute_filters.py tests/test_agent.py tests/test_
 ```
 
 These check that RAG and the agent use exactly the same JSON schema, apply the same hard filters, and use the same reranker setting. They also check missing price filters, limits from 1 to 50, larger requested result counts, public search endpoints and Qdrant collection configuration. They use simulated LLM responses and an in-memory database/index. Run Swagger with your actual Ollama model to check tool choice and extraction accuracy.
+
+
+## Agent evaluation
+
+Unit tests check our code with fake LLM responses. This benchmark calls the
+real agent endpoint, without a second LLM judge.
+
+```powershell
+python -m evaluation.evaluate_agent --login --case mixed
+python -m evaluation.evaluate_agent --login --label qwen --output agent_eval_report_qwen.json
+```
+
+Use the seeded demo catalog and current policy documents. The stock case uses
+product ID 5 from the demo database; change that case if IDs differ. Live price
+and stock answers should match the actual tool data, not an old seed value.
+The label describes your server settings; it does not change the model.
+The script refreshes the access token as needed, just like the RAG benchmark.
+
+The file evaluation/agent_eval_data.json has 11 labeled questions. Each case
+lists the expected tools and, where applicable, arguments, execution order,
+policy citations and an expected answer. A report contains the actual
+arguments, results, answer, outcome and endpoint latency.
+
+| Metric | Meaning |
+| --- | --- |
+| tool_selection | All required tool names attempted, no unexpected names |
+| required_tool_recall | Fraction of required tools that succeeded |
+| tool_success_rate | Successful calls divided by all attempted calls |
+| argument_accuracy | Fraction of labeled tool argument sets matched by a successful call |
+| sequence_correctness | Required successful tool calls appeared in order |
+| stock_id_from_search | A successful stock call used an ID from an earlier product search |
+| citation_guard_pass | Recognized citations were valid; a blocked answer counts as 0 |
+| expected_citation_coverage | Fraction of expected source IDs cited and actually retrieved |
+| answered_outcome | Agent returned a normal answer, not a limit or citation failure |
+
+Null means the check does not apply (for example, tool success rate for a
+greeting). Averages exclude null; the report shows the evaluated count.
+Endpoint errors are counted separately. Successful HTTP responses are not
+necessarily correct answers. Arguments are compared against labeled hard
+constraints only; extra filters, search relevance and answer quality still
+need review.
+
+Compare models under the same dataset, catalog, policy documents and retrieval
+settings. Read each answer alongside its trace and expected answer. Check
+faithfulness, completeness, irrelevant details and false claims of actions
+manually; those are not automatically graded here. The report leaves
+manual_review empty for you to fill. Keep local reports private and do not
+commit them. There are no additional judge calls.

@@ -37,3 +37,4 @@ htmlcov/
 # Local document RAG benchmark reports
 /document_rag_report*.json
 /evidence_eval_report*.json
+/agent_eval_report*.json
