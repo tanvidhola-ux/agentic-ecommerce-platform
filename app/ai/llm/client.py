@@ -1,52 +1,44 @@
-"""Ollama adapter used by query understanding and answer generation."""
+"""Shared LangChain/Ollama adapter for RAG text and agent messages."""
 import httpx
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_ollama import ChatOllama
+from ollama import ResponseError
 
 from app.core.config import settings
+
+
+def to_messages(messages):
+    """Convert persisted conversation turns or RAG prompts into messages."""
+    classes = {"system": SystemMessage, "user": HumanMessage, "assistant": AIMessage}
+    return [classes[msg["role"]](content=msg["content"]) for msg in messages]
 
 
 class OllamaClient:
     def __init__(self, model=None):
         self.model = model or settings.OLLAMA_MODEL
 
-    async def _request(self, messages, schema=None, tools=None):
-        payload = {
-            "model": self.model,
-            "messages": messages,
-            "stream": False,
-            "keep_alive": "30m",
-            "options": {"temperature": 0},
-        }
-        if schema is not None:
-            payload["format"] = schema
+    def _model(self, schema=None):
+        return ChatOllama(
+            model=self.model, base_url=settings.OLLAMA_URL,
+            temperature=0, keep_alive="30m", format=schema,
+            client_kwargs={"timeout": httpx.Timeout(settings.OLLAMA_TIMEOUT_SECONDS, connect=10.0)},
+        )
 
-        if tools is not None:
-            payload["tools"] = tools
+    def chat_model(self):
+        return self._model()
 
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(settings.OLLAMA_TIMEOUT_SECONDS, connect=10.0)
-        ) as client:
-            response = await client.post(
-                settings.OLLAMA_URL.rstrip("/") + "/api/chat", json=payload
-            )
-            response.raise_for_status()
-
-        return response.json()["message"]
+    async def invoke(self, messages, *, schema=None, tools=None):
+        model = self._model(schema)
+        if tools:
+            model = model.bind_tools(tools)
+        try:
+            response = await model.ainvoke(messages)
+        except (ResponseError, ConnectionError) as exc:
+            raise httpx.HTTPError("Ollama request failed") from exc
+        if response.invalid_tool_calls or not isinstance(response.content, str):
+            raise ValueError("Invalid model response")
+        return response
 
     async def chat(self, messages, schema=None):
-        message = await self._request(messages, schema=schema)
-        content = message["content"]
-        if not isinstance(content, str):
-            raise ValueError("Invalid model response")
-        return content
-
-    async def chat_with_tools(self, messages, tools):
-        """Return the full native assistant message, including tool calls."""
-        message = await self._request(messages, tools=tools)
-        if (
-            not isinstance(message, dict)
-            or message.get("role") != "assistant"
-            or not isinstance(message.get("content"), str)
-            or not isinstance(message.get("tool_calls", []), list)
-        ):
-            raise ValueError("Invalid tool-calling response")
-        return message
+        """Keep the existing RAG interface; callers validate structured JSON."""
+        return (await self.invoke(to_messages(messages), schema=schema)).content

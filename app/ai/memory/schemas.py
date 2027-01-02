@@ -2,7 +2,7 @@
 from datetime import datetime
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
 from app.ai.schemas import AgentResponse, ChatRequest
@@ -31,3 +31,10 @@ class ConversationMessageOut(BaseModel):
     role: Literal["user", "assistant"]
     content: str
     created_at: datetime
+
+
+class ApprovalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    approval_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    approve: bool

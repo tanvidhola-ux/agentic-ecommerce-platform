@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     OLLAMA_TIMEOUT_SECONDS: float = Field(default=300, gt=0, allow_inf_nan=False)
     QDRANT_PATH: str = str(BASE_DIR / "qdrant_data_v2")
     QDRANT_URL: str = ""
+    AGENT_CHECKPOINT_PATH: str = str(BASE_DIR / "agent_checkpoints.sqlite")
+    AGENT_MEMORY_EMBEDDING_DIM: int = Field(default=384, gt=0)
     AGENT_HISTORY_TURNS: int = Field(default=5, ge=0, le=20)
     OLLAMA_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen2.5:7b"

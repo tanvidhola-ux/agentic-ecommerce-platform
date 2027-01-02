@@ -1,6 +1,9 @@
 # app/main.py
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from app.ai.agent.graph import build_agent_graph
+from app.ai.memory.semantic_store import open_memory_store
 from app.core.config import settings
 # Import these modules so their strategy registration decorators run at startup.
 from app.discounts import strategies as _discount_strategies
@@ -19,10 +22,17 @@ register_ai_subscribers()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    try:
-        yield  # Resources are created lazily on the first AI request.
-    finally:
-        close_indexes()
+    async with (
+        AsyncSqliteSaver.from_conn_string(settings.AGENT_CHECKPOINT_PATH) as saver,
+        open_memory_store(settings.AGENT_CHECKPOINT_PATH) as store,
+    ):
+        await saver.setup()
+        await store.setup()
+        app.state.agent_graph = build_agent_graph(saver, store=store)
+        try:
+            yield
+        finally:
+            close_indexes()
 
 
 app = FastAPI(

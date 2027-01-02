@@ -2,7 +2,7 @@
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.memory.models import Conversation, ConversationMessage
+from app.ai.memory.models import Conversation, ConversationMessage, PendingApproval
 
 
 class ConversationRepository:
@@ -27,34 +27,46 @@ class ConversationRepository:
         ).order_by(Conversation.updated_at.desc(), Conversation.id).limit(limit))
         return list(rows)
 
-    async def recent_messages(self, conversation_id: str, limit: int, before_id: int | None = None):
-        statement = select(ConversationMessage).where(
+    async def legacy_history(self, conversation_id: str):
+        rows = await self.session.scalars(select(ConversationMessage).where(
             ConversationMessage.conversation_id == conversation_id,
-        )
-        if before_id is not None:
-            statement = statement.where(ConversationMessage.id < before_id)
-        rows = await self.session.scalars(statement.order_by(ConversationMessage.id.desc()).limit(limit))
-        # Reverse newest-first SQL results so the model sees chronological order.
-        return list(reversed(rows.all()))
+        ).order_by(ConversationMessage.id))
+        return [{"id": row.id, "role": row.role, "content": row.content,
+                 "created_at": row.created_at.isoformat()} for row in rows]
 
-    async def append_turn(self, conversation: Conversation, question: str, answer: str) -> bool:
-        expected_count = conversation.turn_count
+    async def claim_run(self, conversation, run_id):
         result = await self.session.execute(update(Conversation).where(
             Conversation.id == conversation.id,
             Conversation.user_id == conversation.user_id,
-            Conversation.turn_count == expected_count,
-        ).values(turn_count=expected_count + 1, updated_at=func.now()))
+            Conversation.active_run_id.is_(None),
+            ~select(PendingApproval.conversation_id).where(
+                PendingApproval.conversation_id == conversation.id,
+            ).exists(),
+        ).values(active_run_id=run_id))
         if result.rowcount != 1:
+            await self.session.rollback()
             return False
-
-        self.session.add(ConversationMessage(
-            conversation_id=conversation.id, role="user", content=question
-        ))
-        self.session.add(ConversationMessage(
-            conversation_id=conversation.id, role="assistant", content=answer
-        ))
-        await self.session.flush()
+        await self.session.commit()
+        await self.session.refresh(conversation)
+        await self.session.commit()
         return True
+
+    async def release_run(self, conversation_id, run_id, *, completed=False):
+        values = {"active_run_id": None}
+        if completed:
+            values.update(turn_count=Conversation.turn_count + 1, updated_at=func.now())
+        result = await self.session.execute(update(Conversation).where(
+            Conversation.id == conversation_id,
+            Conversation.active_run_id == run_id,
+        ).values(**values))
+        return result.rowcount == 1
+
+    async def complete_approval(self, conversation):
+        result = await self.session.execute(update(Conversation).where(
+            Conversation.id == conversation.id,
+            Conversation.turn_count == conversation.turn_count,
+        ).values(turn_count=Conversation.turn_count + 1, updated_at=func.now()))
+        return result.rowcount == 1
 
     async def delete(self, conversation: Conversation) -> None:
         # Explicit child deletion also works in local SQLite installations
@@ -63,4 +75,61 @@ class ConversationRepository:
             ConversationMessage.conversation_id == conversation.id
         ))
         await self.session.delete(conversation)
+        await self.session.flush()
+
+    async def pending(self, conversation_id):
+        return await self.session.get(PendingApproval, conversation_id, populate_existing=True)
+
+    async def create_pending(self, conversation, question, thread_id, approval_id, run_id):
+        # Serialize pause creation against completed turns and reject stale history.
+        guard = await self.session.execute(update(Conversation).where(
+            Conversation.id == conversation.id, Conversation.turn_count == conversation.turn_count,
+            Conversation.active_run_id == run_id,
+        ).values(active_run_id=None))
+        if guard.rowcount != 1:
+            await self.session.rollback()
+            return False
+        self.session.add(PendingApproval(
+            conversation_id=conversation.id, question=question, thread_id=thread_id,
+            approval_id=approval_id, expected_turn=conversation.turn_count, status="pending",
+        ))
+        await self.session.commit()
+        return True
+
+    async def claim(self, pending, *, check_turn=False):
+        statement = update(PendingApproval).where(
+            PendingApproval.conversation_id == pending.conversation_id,
+            PendingApproval.approval_id == pending.approval_id,
+            PendingApproval.status == "pending",
+        )
+        if check_turn:
+            statement = statement.where(select(Conversation.id).where(
+                Conversation.id == pending.conversation_id,
+                Conversation.turn_count == pending.expected_turn,
+            ).exists())
+        result = await self.session.execute(statement.values(status="claimed"))
+        if result.rowcount != 1:
+            await self.session.rollback()
+            return False
+        # Business services commit independently. Persist the one-use claim
+        # before execution so a timeout/retry cannot repeat a mutation.
+        await self.session.commit()
+        return True
+
+    async def replace_pending(self, conversation_id, old_id, new_id):
+        result = await self.session.execute(update(PendingApproval).where(
+            PendingApproval.conversation_id == conversation_id,
+            PendingApproval.approval_id == old_id,
+            PendingApproval.status == "claimed",
+        ).values(approval_id=new_id, status="pending"))
+        if result.rowcount != 1:
+            await self.session.rollback()
+            return False
+        await self.session.commit()
+        return True
+
+    async def remove_pending(self, conversation_id):
+        await self.session.execute(delete(PendingApproval).where(
+            PendingApproval.conversation_id == conversation_id
+        ))
         await self.session.flush()

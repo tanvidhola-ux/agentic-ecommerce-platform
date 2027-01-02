@@ -155,4 +155,5 @@ class AgentResponse(BaseModel):
     answer: str
     iterations: int
     tool_calls: list[AgentToolTrace] = Field(default_factory=list)
-    outcome: Literal["answered", "iteration_limit", "tool_limit", "invalid_citation"]
+    outcome: Literal["answered", "iteration_limit", "tool_limit", "invalid_citation", "awaiting_approval"]
+    approval: dict | None = None

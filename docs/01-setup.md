@@ -180,8 +180,77 @@ Public = no token; User = valid access token; Admin = admin account; Cookie = re
 | POST | /ai/chat | User | ChatRequest -> reply (not grounded) |
 | POST | /ai/rag | User | ChatRequest -> RAGResponse (product) |
 | POST | /ai/document-rag | User | ChatRequest -> DocumentRAGResponse (policy) |
-| POST | /ai/agent | User | ChatRequest -> AgentResponse (read-only tools) |
+| POST | /ai/agent | User | ConversationAgentResponse or pending approval |
+| GET | /ai/conversations/{id}/approval | Owner | Review pending action |
+| POST | /ai/conversations/{id}/approval | Owner | Explicit approve or reject |
 
 The actual API schemas are in Swagger and each module's schemas.py. For example, cart updates use the cart item ID, not the product ID. Order history and cancellation use the returned public order_id, not the SQL row ID.
 
 Next: [Backend](02-backend.md).
+
+
+For the LangGraph upgrade, run pip install -r requirements.txt and alembic upgrade head before starting the API. AGENT_CHECKPOINT_PATH defaults to agent_checkpoints.sqlite. This AI database keeps conversation checkpoints and long-term preferences in separate tables; never commit it. See [Agent](06-agent.md) for approval examples.
+
+## Memory upgrade
+
+If upgrading from the earlier LangGraph patch:
+
+1. Resolve or reject every pending approval in the old API. If an approval is
+   already claimed and uncertain, inspect the cart/orders before attempting any
+   recovery. The migration refuses to run while approvals remain.
+2. Stop the API. Back up the SQL database (local_store.db by default),
+   agent_checkpoints.sqlite and the Qdrant data directory. Use the configured
+   paths if you changed them.
+3. Apply the patch, install dependencies and run the migration:
+
+```powershell
+python -m pip install -r requirements.txt
+alembic upgrade head
+python -m scripts.migrate_preferences
+python -m pytest -q
+```
+
+The one-time preference import re-embeds old Qdrant memory records into
+SqliteStore. It keeps the original collection untouched as a rollback backup.
+A completion marker prevents a second import from restoring forgotten memories.
+Run it before using the new API. A failed import can be retried before the API
+starts. Fresh installations do not need the legacy preference import.
+
+Old SQL chat messages remain readable. On the first new turn in each old
+conversation, they move into the checkpoint history. The old SQL rows are
+retained as a backup, and **no new chat messages are written to that table**.
+Do not drop the legacy table or Qdrant collection until you have verified the
+migration and decided how to handle backups.
+
+SqliteSaver and SqliteStore share AGENT_CHECKPOINT_PATH. The business database
+stays at DATABASE_URL. Keep those two database paths separate. The default
+embedding model is all-MiniLM-L6-v2 (384 dimensions); if you change models,
+plan a memory re-embedding migration. Do not mix incompatible vectors.
+AGENT_MEMORY_EMBEDDING_DIM must match the model. The store uses the sqlite-vec
+extension supplied by langgraph-checkpoint-sqlite. Use a Python SQLite build
+that permits loading extensions.
+
+Start the API after the tests pass. Keep the AI SQLite file: deleting it
+would delete both checkpoints and saved preferences. Back up both databases
+together. Rollback to the old code requires restoring pre-upgrade backups;
+new checkpoint-only chat turns cannot be read by the old SQL-only code.
+
+
+## Upgrade to the native shopping agent
+
+Before applying the patch, finish or reject all outstanding approvals using
+the old server. Stop it and back up your business database and AI checkpoint
+database (include SQLite sidecar files, if present). Then apply the patch and
+run:
+
+```powershell
+python -m pip install -r requirements.txt
+alembic upgrade head
+python -m pytest -q
+python -m uvicorn app.main:app --reload
+```
+
+The migration refuses to proceed if an old approval or active run remains.
+There is no new table, and completed conversation history, preference memory,
+product and policy indexes remain in their original databases. Do not delete
+the AI database. Use the backups if you need to roll back.

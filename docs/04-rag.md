@@ -46,7 +46,7 @@ sequenceDiagram
 
 The second LLM call receives only the returned products and the original question. It does not receive the whole catalog. If no product matches, it returns a fixed no-match answer without calling the LLM again.
 
-Products are already individual records, so they do not need document chunking. Explicit budget/brand constraints use SQL. Other specs remain semantic text unless we explicitly extract and filter them. This is a fixed read-only Python workflow, not tool calling or an agent loop. Fine-tuning the LLM would not keep stock and price current.
+Products are already individual records, so they do not need document chunking. Explicit budget/brand constraints use SQL. Other specs remain semantic text unless we explicitly extract and filter them. This is a fixed read-only LangGraph workflow, not tool calling or an agent loop. Fine-tuning the LLM would not keep stock and price current.
 
 ## Document RAG
 
@@ -295,3 +295,43 @@ By default the optional judges and reranking are off, reducing latency. Product 
 Try POST /api/v1/ai/document-rag in Swagger. Response has answer, sources, retrieval and diagnostics. Inspect retrieval.strategy/search_queries/reason, source scores and diagnostics.evidence_status, correction_queries, verification_status, regeneration_attempts, outcome. Sources can appear even when the system abstains.
 
 Test with a supported question, a multi-part question, an unsupported policy and an instruction that conflicts with a policy. See [Testing](05-testing.md).
+
+
+## LangGraph orchestration
+
+The original retrieval strategies and services do the same work. Graphs only
+decide the order of execution. They are compiled once, and each request supplies
+its service through Runtime context.
+
+```mermaid
+flowchart TD
+    U[Understand product query] --> R[Retrieve products]
+    R --> A[Generate product answer]
+```
+
+```mermaid
+flowchart TD
+    S[Select strategy] --> R[Search]
+    R --> F{Fallback needed?}
+    F -->|Yes| M[Fallback search]
+    F -->|No| K[Finalize and rerank]
+    M --> K
+```
+
+```mermaid
+flowchart TD
+    R[Retrieve evidence] --> E[Check evidence]
+    E -->|Missing query and no retry yet| C[Correct retrieval]
+    C --> E
+    E -->|Insufficient| X[Abstain]
+    E -->|Sufficient or partial| G[Generate answer]
+    G --> V[Verify answer]
+    V -->|Retry once| G
+    V -->|Pass| A[Return answer]
+    V -->|Fail| X
+```
+
+The document retrieval graph is reused by the policy tool. The policy tool
+returns real chunks, not a generated RAG answer. Product search and policy
+retrieval still call the existing services. Read-only graphs do not retain
+checkpoints because they have no approval pause.

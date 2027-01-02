@@ -1,8 +1,10 @@
-from dataclasses import dataclass, field
+from langchain.agents import AgentState as LangChainAgentState
 
 
-@dataclass
-class AgentState:
-    messages: list[dict] = field(default_factory=list)
-    iterations: int = 0
-    tool_calls: list[dict] = field(default_factory=list)
+class AgentState(LangChainAgentState):
+    history: list[dict]
+    question: str
+    iterations: int
+    tool_calls: list[dict]
+    answer: str
+    outcome: str

@@ -3,10 +3,9 @@ from unittest.mock import AsyncMock
 
 from app.ai.agent.citations import citations_valid, cited_ids, policy_source_ids
 from app.ai.agent.service import AgentService
-from app.ai.agent.tools.base import Tool
+from langchain.tools import tool
 from app.ai.agent.tools.policies import PolicyArguments
-from app.ai.agent.tools.registry import ToolRegistry
-from tests.test_agent import FakeLLM, assistant, call
+from tests.test_agent import FakeLLM, assistant, call, make_agent
 
 
 def policy_trace(*ids):
@@ -53,7 +52,7 @@ def test_cited_ids():
 @pytest.mark.asyncio
 async def test_fabricated_citation_without_tool_is_blocked():
     llm = FakeLLM([assistant(content="Canceled your order [return_policy.md:2].")])
-    response = await AgentService(ToolRegistry(), llm=llm).chat("Cancel my order")
+    response = await make_agent([], llm).chat("Cancel my order")
     assert response.outcome == "invalid_citation"
     assert response.iterations == 1
     assert len(llm.requests) == 1
@@ -66,18 +65,16 @@ async def test_fabricated_citation_without_tool_is_blocked():
     ("return_policy.md:4", "invalid_citation"),
 ])
 async def test_final_answer_checked_against_actual_tool_result(cid, outcome):
-    registry = ToolRegistry()
-    registry.register(Tool(
-        "search_policy", "Retrieve policy", PolicyArguments,
-        AsyncMock(return_value={"sources": [
-            {"citation_id": "return_policy.md:2", "text": "Packaging required."}
-        ]}),
-    ))
+    @tool(args_schema=PolicyArguments)
+    async def search_policy(question: str):
+        """Retrieve policy."""
+        return {"sources": [{"citation_id": "return_policy.md:2", "text": "Packaging required."}]}
+
     llm = FakeLLM([
         assistant(call("search_policy", {"question": "Packaging?"})),
         assistant(content=f"Packaging required [{cid}]."),
     ])
-    response = await AgentService(registry, llm=llm).chat("Can I return it?")
+    response = await make_agent([search_policy], llm).chat("Can I return it?")
     assert response.outcome == outcome
     assert response.iterations == 2
     assert response.tool_calls[0].arguments == {"question": "Packaging?"}

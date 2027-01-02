@@ -4,16 +4,15 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.ai.agent import service as agent_module
-from app.ai.agent.tools.executor import ToolExecutor
-from app.ai.agent.tools.policies import PolicyTools, build_policy_tool
-from app.ai.agent.tools.registry import ToolRegistry
+from app.ai.agent.tools.policies import PolicyTools, search_policy
+from app.ai.agent.context import AgentContext
 from app.ai.indexing.knowledge_index import index_chunks
 from app.ai.schemas import DocumentRetrievalTrace
 from app.catalog.repository import SQLAlchemyCatalogRepository
 from app.catalog.schemas import CategoryCreate, ProductCreate
 from app.catalog.service import CatalogService
 from app.core.config import settings
-from tests.test_agent import FakeLLM, assistant, call
+from tests.test_agent import FakeLLM, assistant, call, run_tool
 
 
 @pytest.fixture
@@ -31,9 +30,7 @@ async def test_policy_tool_reuses_real_index_without_generating_answer(direct_po
         "text": "Electronics can be returned within 7 days of delivery.",
     }])
     llm = AsyncMock()
-    registry = ToolRegistry()
-    registry.register(build_policy_tool(llm))
-    result = await ToolExecutor(registry).execute("search_policy", {"question": "Return period?"})
+    result = await run_tool([search_policy], "search_policy", {"question": "Return period?"}, AgentContext(llm=llm))
     assert result["ok"] is True
     assert result["data"] == {
         "retrieval_strategy": "direct",
@@ -79,9 +76,7 @@ async def test_empty_policy_sources_returned_without_guessing():
 
 @pytest.mark.asyncio
 async def test_policy_schema_rejects_missing_question(direct_policies):
-    registry = ToolRegistry()
-    registry.register(build_policy_tool(AsyncMock()))
-    result = await ToolExecutor(registry).execute("search_policy", {})
+    result = await run_tool([search_policy], "search_policy", {}, AgentContext(llm=AsyncMock()))
     assert result["ok"] is False
     assert result["error"] == "invalid_arguments"
 
@@ -118,5 +113,6 @@ async def test_agent_combines_product_and_policy(user_client, db_session, monkey
     schemas = llm.requests[0][1]
     assert {t["function"]["name"] for t in schemas} == {
         "search_products", "get_product_stock", "search_policy", "search_memory",
-        "save_memory", "forget_memory",
+        "save_memory", "forget_memory", "view_cart", "order_history", "get_order_status",
+        "add_to_cart", "remove_from_cart", "place_order", "cancel_order",
     }

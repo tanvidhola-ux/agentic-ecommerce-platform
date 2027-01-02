@@ -1,7 +1,8 @@
 """Expose real policy evidence, not an inner generated RAG answer."""
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.ai.agent.tools.base import Tool
+from langchain.tools import tool, ToolRuntime
+from app.ai.agent.context import runtime_schema
 from app.ai.retrieval.documents.pipeline import DocumentRetrievalPipeline
 
 
@@ -36,16 +37,7 @@ class PolicyTools:
         }
 
 
-def build_policy_tool(llm) -> Tool:
-    handler = PolicyTools(llm)
-    return Tool(
-        name="search_policy",
-        description=(
-            "Retrieve real store policy excerpts for questions about delivery, "
-            "shipping charges, returns, packaging, refunds and tracking instructions. "
-            "Pass a focused policy question, not a live order-status request. "
-            "The excerpts may not contain an answer; never invent policy."
-        ),
-        arguments=PolicyArguments,
-        handler=handler.search_policy,
-    )
+@tool(args_schema=runtime_schema(PolicyArguments))
+async def search_policy(question: str, runtime: ToolRuntime) -> dict:
+    """Retrieve actual store policy excerpts for a focused question. Not live order status. Never invent policy."""
+    return await PolicyTools(runtime.context.llm).search_policy(question)

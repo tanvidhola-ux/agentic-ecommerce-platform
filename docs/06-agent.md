@@ -1,75 +1,137 @@
-# 6. First shopping agent (read-only)
+# 6. Shopping agent with LangChain and LangGraph
 
-This first version uses native Ollama tool calling, without LangChain or LangGraph.
+Our agent uses the LLM to choose tools. Python still validates arguments,
+authenticates users and calls the existing catalog and order services.
 
-## Try it
+## Code flow
 
-Start Ollama and the API as described in [Setup](01-setup.md). Use a tool-capable model (we smoke-tested Qwen 2.5 7B). Authorize in Swagger and call `POST /api/v1/ai/agent`:
-
-```json
-{"message": "How many units of product 5 are in stock?"}
+```mermaid
+flowchart TD
+    U[Customer request] --> M[LLM]
+    M -->|No tool calls| F[Final answer]
+    M -->|Tool calls| T[Native tool execution]
+    T -->|Read result| M
+    T -->|Cart or order action| P[Build live preview]
+    P --> H[Interrupt and wait for approval]
+    H -->|Approve| E[Recheck and execute]
+    E --> M
+    H -->|Reject| F
 ```
 
-The result includes the answer, number of LLM iterations, proposed tool arguments, actual tool results and an outcome. Test also "Hello", a nonexistent product ID, and "Find HP laptops under 80000". The answer depends on your database.
+`create_agent(model, tools, middleware, checkpointer, store)` builds the
+model/tool loop for us. We no longer have our own ToolRegistry, ToolExecutor,
+model node, tools node, or routing functions.
 
-## How it works
+- `app/main.py`: creates the agent once at startup with the SQLite saver and store.
+- `app/ai/agent/graph.py`: supplies the model, native tools and middleware.
+- `app/ai/agent/tools/`: ordinary functions decorated with `@tool`. Each tool calls the existing services.
+- `app/ai/agent/context.py`: authenticated user ID, database services and other request dependencies.
+- `app/ai/agent/middleware.py`: application-specific limits, safe errors, citation checks, SQL session protection and visible history.
+- `app/ai/agent/service.py`: invokes or resumes the compiled agent.
+- `app/ai/memory/service.py`: conversation ownership and one-use approval claims.
+
+For example, `get_product_stock(product_id, runtime)` receives the product ID
+from the LLM. LangChain injects ToolRuntime so the function can use
+`runtime.context.catalog`. The model cannot provide the runtime or user ID.
+The same Pydantic search schema is reused with a hidden runtime field.
+
+The native agent decides which tool to use next from the results. No custom
+ReAct loop is needed. ToolNode can run tools concurrently, but our middleware
+serializes access to the request's shared SQL session. The five outer model-call
+and eight tool-call limits apply to the entire turn, including after approvals.
+
+## Persistent approval
+
+Read tools: search_products, get_product_stock, search_policy, view_cart,
+order_history, get_order_status. Preference tools use LangGraph Store.
+Cart/order writes: add_to_cart, remove_from_cart, place_order, cancel_order.
+No admin tools. Checkout is cash on delivery only.
+
+For mutations, the tool creates the actual backend preview and calls LangGraph
+`interrupt(preview)`. Generic HumanInTheLoopMiddleware can pause a tool by
+name, but we need to show the real price/cart/address and revalidate it on
+resume. The existing SQL claim prevents duplicate approvals.
+
+1. Authorize in Swagger with a disposable dev account.
+2. POST /api/v1/ai/agent:
+
+```json
+{"message": "Find an HP laptop under 80000 for machine learning and place an order using address ID 1"}
+```
+
+Use your real test address ID. Begin with an empty cart, because checkout
+uses the entire cart. The agent should search, select a product and propose
+adding it. Inspect outcome awaiting_approval and approval.preview.
+
+3. POST /api/v1/ai/conversations/{conversation_id}/approval:
+
+```json
+{"approval_id": "copy the returned approval_id", "approve": true}
+```
+
+4. The tool executes only the approved add. The agent gets its result and may
+   request checkout. Review the NEW approval ID, full cart, total and address.
+5. Submit the second approval with the same conversation ID. The real order
+   service creates the order only after the second confirmation.
+
+You can reject either action using false. The same approval ID cannot be used
+twice, and a normal chat message saying yes cannot approve any action.
+GET the approval URL to recover the current preview. If the preview changes,
+the tool refuses the old approval. The agent may ask for missing information,
+or choose different valid tools; the example is not a hard-coded workflow.
+A model can still choose incorrectly, so inspect its proposed action.
 
 ```mermaid
 sequenceDiagram
     actor U as Customer
-    participant R as AI router
-    participant A as AgentService
-    participant L as Ollama
-    participant E as ToolExecutor
-    participant T as CatalogTools
-    participant C as CatalogService
-    U->>R: Question and access token
-    R->>R: Authenticate user
-    R->>A: Create registry and run agent
-    loop At most 5 LLM calls
-        A->>L: Messages and tool schemas
-        L-->>A: Assistant message
-        alt Model requests tools
-            A->>E: Tool name and arguments
-            E->>E: Registry lookup and validation
-            E->>T: Execute registered handler
-            T->>C: Live catalog lookup or shared product retrieval
-            C-->>T: Product data
-            T-->>E: Structured data
-            E-->>A: Tool result
-            A->>A: Append result to messages
-        else Final text
-            A->>A: Check bracketed citation IDs
-            A-->>R: Answer and trace
-        end
-    end
-    R-->>U: JSON response
+    participant API as FastAPI
+    participant G as Native agent
+    participant SQL as Business database
+    U->>API: Search and place order
+    API->>G: ainvoke with authenticated context
+    G-->>API: Interrupt with cart preview
+    API->>SQL: Save pending approval
+    API-->>U: First approval ID
+    U->>API: Approve add
+    API->>SQL: Claim first approval
+    API->>G: Resume
+    G->>SQL: Recheck and add item
+    G-->>API: Interrupt with checkout preview
+    API->>SQL: Replace used approval with new approval
+    API-->>U: Second approval ID
+    U->>API: Approve checkout
+    API->>SQL: Claim second approval
+    API->>G: Resume
+    G->>SQL: Recheck and place order
+    G-->>API: Final result
+    API-->>U: Answer and confirmed actions
 ```
 
-| File | Job |
+## Where memory lives
+
+| Data | Storage |
 | --- | --- |
-| `app/ai/llm/client.py` | Existing chat returns text; new chat_with_tools returns the complete message |
-| `app/ai/agent/tools/base.py` | Tool definition generates its schema from Pydantic |
-| `app/ai/agent/tools/registry.py` | Maps allowed names to tool objects |
-| `app/ai/agent/tools/executor.py` | Looks up, validates and executes a handler |
-| `app/ai/agent/tools/catalog.py` | Adapters to product search and stock lookup |
-| `app/ai/agent/state.py` | Messages, iteration count and executed tool results |
-| `app/ai/agent/service.py` | Repeatedly calls the LLM and executes requested tools |
-| `app/ai/agent/citations.py` | Checks citations against retrieved policy IDs |
+| Conversation ID, owner and timestamps | SQL ai_conversations |
+| Completed visible chat history and execution state | LangGraph SqliteSaver |
+| One-use approval claim | SQL ai_pending_approvals |
+| Long-term preferences across conversations | LangGraph SqliteStore |
 
-Stock is read from SQL, not Qdrant. Product search reuses hybrid retrieval with SQL filters and optional reranking. Both Product RAG and the search_products tool use ProductSearchRequest and the same product search rules. We execute tools sequentially because the request shares a SQLAlchemy session.
+The SQL conversation ID is the graph thread ID. A second question in the same
+conversation uses the same ID. SqliteSaver keeps checkpoints instead of
+deleting them after each answer. SqliteStore and SqliteSaver use one AI SQLite
+file, with different internal tables created by LangGraph.
 
-The endpoint is authenticated and exposes read-only catalog and policy retrieval tools, plus memory tools described below. Admin routes have their own authorization dependencies, which a direct service call would bypass; no write/admin handlers are registered. A valid argument can still be hallucinated, so do not treat schema validation as factual verification.
+SQL still checks ownership before any graph read or write. The authenticated
+user and services are injected into the graph on every request, not saved
+as state.
 
-There is a bound of five LLM calls and eight tool calls per request. Unexpected errors return 503. The final answer is still generated by an LLM and may make mistakes; tool traces show the actual results. This version saves conversation history in SQL and supports long-term preferences in Qdrant. Order tools, business writes and approvals are separate steps.
-
-## Tests
-
-```powershell
-python -m pytest tests/test_agent.py -q
-```
-
-Tests use simulated LLM responses and an in-memory database/index. They test orchestration, not actual model accuracy.
+An SQL active_run_id blocks overlapping requests to the same thread.
+A process crash can leave a busy claim or a claimed approval. Do not
+automatically replay it: inspect the last checkpoint and actual cart/order
+state first. Recovery of these uncertain claims remains a manual admin
+operation. Production would need reconciliation and a retention policy.
+The model can still make unsupported claims; tool results are the source
+of truth.
 
 ### Shared product search code
 
@@ -131,7 +193,7 @@ The check uses Python, not another LLM. It does not check whether a real source
 supports a claim or whether all policy claims are cited. It only recognizes our
 bracketed citation format, so unbracketed references can escape this check.
 The whole answer is withheld on failure, even if part of it was correct.
-Unsupported operations remain unavailable in the tool registry; the prompt
+Unsupported operations remain unavailable in the native tool list; the prompt
 also asks the model not to claim or promise them.
 
 ## Evaluate the agent
@@ -194,55 +256,55 @@ sequenceDiagram
     participant L as Ollama
     U->>R: Message and optional conversation ID
     R->>M: Authenticated user ID and request
-    M->>D: Verify owner and fetch recent messages
-    D-->>M: History from SQL
-    M->>A: Question and history
+    M->>D: Verify owner and claim conversation
+    M->>A: Read graph history using conversation ID
+    M->>A: Question and recent visible history
     A->>L: System prompt, history, question and tools
     L-->>A: Tool calls or final answer
+    A->>A: After-agent middleware saves question and final answer to state
     A-->>M: Final response
-    M->>D: Save customer message and final answer
+    M->>D: Release claim and update timestamps
     M-->>R: Answer and conversation ID
     R-->>U: Response
 ```
 
-The tables are ai_conversations (owner and timestamps) and
-ai_conversation_messages (conversation ID, role, text). A turn_count on the
-conversation detects a stale update if two requests try to continue the
-same chat at once. Send one request at a time per conversation. A stale
-request returns 409; retry against the latest history. Some database-level
-contention may still return 503.
+The SQL table ai_conversations owns conversation IDs. The active_run_id
+is a short database claim that prevents two requests from writing to the
+same thread at once. An overlapping request returns 409.
 
 The main files are:
+- app/ai/memory/repository.py: checks SQL ownership and claims.
+- app/ai/memory/service.py: loads history from the checkpoint and manages a turn.
+- app/ai/agent/service.py: uses the same thread ID in ainvoke.
+- app/ai/agent/middleware.py: after_agent saves the final visible answer.
 
-- app/ai/memory/models.py: SQLAlchemy tables.
-- app/ai/memory/repository.py: SQL operations.
-- app/ai/memory/service.py: memory lifecycle and ownership checks.
-- app/ai/memory/schemas.py: conversation request and response types.
-- app/ai/agent/service.py: includes the recent messages in the existing agent state.
+AGENT_HISTORY_TURNS defaults to 5. Only the last five completed user/
+assistant pairs are sent to the LLM with the new question. A zero window
+sends no old messages. State has two separate fields:
 
-AGENT_HISTORY_TURNS defaults to 5, so at most five previous user-and-assistant
-pairs (10 messages) are loaded. Newest messages are fetched in SQL, reversed
-to chronological order and sent before the current question. Earlier messages
-are kept in SQL; the window does not delete them. It is a turn-count limit,
-not a guaranteed token budget. Long messages may still make context too large.
+- messages: working context for this run (system, user, AI and tool messages).
+- history: full visible transcript used by the message history endpoint.
 
-Only the customer message and final visible answer are saved per completed
-request, including safe fallback answers. Tool results and internal model
-messages are not saved. For old product names or policy claims, the agent
-must call tools again to verify live facts and citations.
+The after_agent middleware records the current question and final answer in history,
+and clears the working messages. Older checkpoint snapshots may still
+contain tool results and rejected drafts; they are not replayed into the
+next LLM request. Deleting the conversation deletes its checkpoints as well
+as legacy SQL rows. The old ai_conversation_messages table is read only
+for migration. See [Memory upgrade](01-setup.md#memory-upgrade).
 
-Every read, continuation and deletion uses the authenticated user's ID.
-Foreign conversations return 404. SQL parameters are hidden from SQL logs.
-This prototype has not added summaries, structured active requirements,
-account-wide erasure or a production retention policy.
-
+The window is a turn count, not a token budget. Long messages can still
+exceed a model's context window. Checkpoints can grow with long chats;
+this learning project has no automatic checkpoint retention or account-wide
+erasure yet.
 
 ## Long-term semantic memory
 
-SQL stores conversation messages, not a separate copy of preferences. Qdrant
-stores long-term shopping preferences in a separate collection,
-`ecommerce_user_memories_v1` (QDRANT_MEMORY_COLLECTION). It uses the same
-embedding model and Qdrant client as product and policy search.
+AsyncSqliteStore stores long-term preferences under the namespace
+("users", str(user_id), "preferences"). The key identifies one preference;
+the value contains its text and metadata. LangGraph creates the embeddings
+and searches its SQLite vector table using the existing MiniLM model.
+The authenticated user ID is bound to the memory tools by the backend.
+The SQL business database and product/policy Qdrant indexes remain unchanged.
 
 Three new tools are available:
 
@@ -255,7 +317,7 @@ Three new tools are available:
 All three tools are available in every authenticated chat. The LLM decides
 whether to save a clearly lasting preference, recall relevant memory, or
 forget an explicitly requested preference. There is no extra extraction call
-or automatic memory search on every message. Ordinary follow-ups use SQL
+or automatic memory search on every message. Ordinary follow-ups use checkpoint
 conversation history. Temporary shopping requirements are not meant to be saved.
 
 ### Try it
@@ -291,20 +353,20 @@ sequenceDiagram
     participant R as AI router
     participant A as AgentService
     participant L as Ollama
-    participant E as ToolExecutor
-    participant T as MemoryTools
+    participant E as Native tool execution
+    participant T as Memory tool
     participant S as SemanticMemoryStore
-    participant Q as Qdrant
+    participant Q as AsyncSqliteStore
     U->>R: Message and access token
-    R->>R: Register tools with authenticated user ID
+    R->>R: Inject authenticated user ID in context
     R->>A: Run the agent through ConversationService
     A->>L: Messages and available tools
     L-->>A: save_memory with key and value
     A->>E: Requested tool call
     E->>T: Validated arguments
     T->>S: Save using authenticated user ID
-    S->>S: Build stable ID and embed key plus value
-    S->>Q: Upsert point
+    S->>Q: aput namespace, key and value
+    Q->>Q: Generate embedding with shared MiniLM
     Q-->>S: Success
     S-->>T: Stored memory
     T-->>E: Result
@@ -315,21 +377,15 @@ sequenceDiagram
     R-->>U: Answer and trace
 ```
 
-The store generates the point ID from the user ID and preference key using
-UUID5. Saving HP and then Dell with the same key replaces one point, not two.
-The stored text includes both the key and value, so a small value like HP
-has context when embedded. Search filters by authenticated user ID and
-embedding model before returning the highest scoring memories. Neither the
-model nor the client provides a user ID in the tool arguments.
+The namespace contains the authenticated user ID. Saving HP and then Dell
+with the same key replaces one record. LangGraph generates a new vector from
+the key plus value when the record changes. Semantic search is scoped to the
+user's namespace; the UUID5 memory ID is kept only for API compatibility.
 
 Main files:
-
-- app/ai/memory/semantic_store.py: Qdrant save, search, list and forget.
-- app/ai/agent/tools/memory.py: tool schemas and handlers.
-- app/ai/router.py: registers the tools and exposes direct memory endpoints.
-
-No new SQL migration, model or reindex script is needed for this change.
-The collection is created on the first save.
+- app/ai/memory/semantic_store.py: small async adapter for LangGraph Store.
+- app/ai/agent/tools/memory.py: validated tools using the shared store.
+- scripts/migrate_preferences.py: one-time import from legacy Qdrant.
 
 ### Limits
 
@@ -342,10 +398,13 @@ The collection is created on the first save.
   needed. Do not store sensitive data in this prototype.
 - Search returns the top matches, not guaranteed relevant facts. The model
   must ignore irrelevant or outdated preferences.
-- Forget deletes the Qdrant point, not old SQL conversation messages. An old
-  message can still appear in a continuing chat. Deleting a conversation
-  does not delete preferences either.
+- Forget deletes the active store record and its vector, not old chat messages,
+  checkpoint snapshots or legacy backups. A continuing chat may still mention
+  a historic preference. Deleting a conversation does not delete preferences.
+  The old Qdrant collection is no longer searched. Remove legacy backups only
+  after you have verified the upgrade and no longer need rollback.
 - Memory writes happen separately from the SQL conversation transaction.
   A successful memory write may remain even if the answer later fails.
-- Changing the embedding model may require migrating and re-embedding the
-  memory collection; old model vectors are excluded from search.
+- Changing the embedding model requires a planned re-embedding migration.
+  Model-name filtering excludes older records from semantic queries; changing
+  vector dimensions without rebuilding is not supported.

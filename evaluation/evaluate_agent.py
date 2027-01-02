@@ -1,4 +1,4 @@
-"""Benchmark the running read-only agent. No additional LLM judge is called."""
+"""Benchmark the running agent without confirming business actions. No additional LLM judge is called."""
 import argparse
 import asyncio
 from getpass import getpass
@@ -36,6 +36,17 @@ async def evaluate(args, token, credentials=None):
                     response, latency = await session.ask(sample["question"])
                     result = AgentResponse.model_validate(response).model_dump()
                     metrics = agent_metrics(sample, result)
+                    # Never approve actions during evaluation. Dismiss unexpected
+                    # proposals so they do not leave a pending business action.
+                    if result["outcome"] == "awaiting_approval":
+                        rejected = await client.post(
+                            session.base_url + f"/ai/conversations/{response['conversation_id']}/approval",
+                            headers={"Authorization": f"Bearer {session.token}"},
+                            json={"approval_id": result["approval"]["approval_id"], "approve": False},
+                        )
+                        rejected.raise_for_status()
+                        # Do not save the customer's street address in eval reports.
+                        result["approval"]["preview"].pop("shipping_address", None)
                     rows.append({
                         "id": sample["id"],
                         "question": sample["question"],

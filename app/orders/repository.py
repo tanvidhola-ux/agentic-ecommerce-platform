@@ -1,4 +1,5 @@
 # app/orders/repository.py
+from fastapi import HTTPException
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -19,6 +20,7 @@ from app.orders.models import (
     OrderItem,
 )
 from app.orders.entities import (
+    quantize_money,
     CartEntity,
     CartItemEntity,
     CheckoutClaimEntity,
@@ -60,6 +62,7 @@ class AbstractOrderRepository(ABC):
         payment_status: str,
         total_price: Decimal,
         idempotency_key: Optional[str] = None,
+        expected_items: list[dict] | None = None,
     ) -> OrderEntity:
         pass
 
@@ -155,7 +158,7 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
     async def get_or_create_cart(self, user_id: int) -> CartEntity:
         query = select(Cart).where(Cart.user_id == user_id).options(
             selectinload(Cart.items).selectinload(CartItem.product)
-        )
+        ).execution_options(populate_existing=True)
         result = await self.db.execute(query)
         cart = result.scalars().first()
         if not cart:
@@ -235,12 +238,21 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
         payment_status: str,
         total_price: Decimal,
         idempotency_key: Optional[str] = None,
+        expected_items: list[dict] | None = None,
     ) -> OrderEntity:
         cart_query = select(Cart).where(Cart.user_id == user_id).options(
             selectinload(Cart.items).selectinload(CartItem.product)
-        )
+        ).execution_options(populate_existing=True)
         cart = (await self.db.execute(cart_query)).scalars().first()
 
+        if expected_items is not None:
+            actual = sorted([
+                {"product_id": i.product_id, "name": i.product.name,
+                 "quantity": i.quantity, "unit_price": str(quantize_money(i.product.price))}
+                for i in cart.items
+            ], key=lambda i: i["product_id"]) if cart else []
+            if actual != expected_items:
+                raise HTTPException(409, "Cart changed; request a new approval.")
         order_items = []
         for cart_item in cart.items:
             stmt = (
@@ -252,6 +264,9 @@ class SQLAlchemyOrderRepository(AbstractOrderRepository):
                 )
                 .values(stock=Product.stock - cart_item.quantity)
             )
+            if expected_items is not None:
+                expected = next(i for i in expected_items if i["product_id"] == cart_item.product_id)
+                stmt = stmt.where(Product.price == Decimal(expected["unit_price"]))
             result = await self.db.execute(stmt)
             if result.rowcount == 0:
                 await self.db.rollback()

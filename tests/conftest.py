@@ -41,13 +41,27 @@ async def db_session():
         await conn.run_sync(Base.metadata.drop_all)
 
 # 3. Fixture to create an asynchronous HTTP test client with Dependency Overrides
+@pytest_asyncio.fixture
+async def memory_store(monkeypatch):
+    from app.ai.memory.semantic_store import open_memory_store
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "AGENT_MEMORY_EMBEDDING_DIM", 3)
+    async with open_memory_store(":memory:") as store:
+        await store.setup()
+        yield store
+
 @pytest_asyncio.fixture(scope="function")
-async def client(db_session):
+async def client(db_session, memory_store):
     # Override get_db_session to point to our test database!
     async def override_get_db_session():
         yield db_session
         
     app.dependency_overrides[get_db_session] = override_get_db_session
+    from app.ai.router import get_agent_graph
+    from app.ai.agent.graph import build_agent_graph
+    from langgraph.checkpoint.memory import InMemorySaver
+    graph = build_agent_graph(InMemorySaver(), store=memory_store)
+    app.dependency_overrides[get_agent_graph] = lambda: graph
     
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -120,3 +134,15 @@ def test_semantic_index(monkeypatch):
     monkeypatch.setattr(vector_store, "get_vector_resources", lambda: index.resources)
     yield index
     client.close()
+
+
+@pytest.fixture(autouse=True)
+def scripted_agent_model(monkeypatch):
+    from app.ai.agent import graph
+    from tests.test_agent import FakeChatModel
+
+    class TestModelFactory:
+        def chat_model(self):
+            return FakeChatModel()
+
+    monkeypatch.setattr(graph, "OllamaClient", TestModelFactory)

@@ -38,3 +38,7 @@ htmlcov/
 /document_rag_report*.json
 /evidence_eval_report*.json
 /agent_eval_report*.json
+# SQLite checkpoint sidecars
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite-journal

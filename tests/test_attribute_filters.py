@@ -7,13 +7,13 @@ import pytest_asyncio
 from sqlalchemy import event, select
 from sqlalchemy.dialects import postgresql
 
-from app.ai.agent.tools.catalog import build_catalog_registry
+from app.ai.agent.tools.catalog import search_products
+from tests.test_agent import catalog_tool
 from app.ai.schemas import ProductSearchRequest
-from app.ai.agent.tools.executor import ToolExecutor
 from app.ai.rag.product import ProductRAGService
 from app.ai.ranking import reranker
 from app.ai.llm.prompts import PRODUCT_SEARCH_RULES
-from app.ai.agent.service import SYSTEM_PROMPT
+from app.ai.agent.prompts import SYSTEM_PROMPT
 from pydantic import ValidationError
 from app.catalog.filters import attribute_matches
 from app.catalog.models import Product
@@ -111,7 +111,7 @@ async def test_invalid_attribute_filter_returns_422(client, attributes):
 @pytest.mark.asyncio
 async def test_agent_tool_uses_attributes(shirts):
     catalog, products = shirts
-    result = await ToolExecutor(build_catalog_registry(catalog)).execute("search_products", {
+    result = await catalog_tool(catalog, "search_products", {
         "query": "T-shirt", "attributes": {"Size": "M", "Color": "Pink"}, "max_price": 800,
     })
     assert result["ok"] is True
@@ -157,13 +157,22 @@ async def test_agent_and_rag_share_schema_filters_and_retriever(shirts, monkeypa
     llm = AsyncMock()
     llm.chat.side_effect = [json.dumps(arguments), "One matching T-shirt."]
     response = await ProductRAGService(catalog, llm=llm).chat("Find a matching shirt")
-    registry = build_catalog_registry(catalog)
-    tool = registry.get("search_products")
-    assert tool.arguments is ProductSearchRequest
-    assert llm.chat.await_args_list[0].kwargs["schema"] == tool.schema()["function"]["parameters"]
+    tool = search_products
+    assert issubclass(tool.args_schema, ProductSearchRequest)
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+    # LangChain normalizes JSON Schema (e.g. strips titles) for tool calling.
+    # Both still originate from the same Pydantic class.
+    raw_schema = llm.chat.await_args_list[0].kwargs["schema"]
+    assert raw_schema == ProductSearchRequest.model_json_schema()
+    expected = convert_to_openai_tool(ProductSearchRequest)["function"]["parameters"]
+    actual = convert_to_openai_tool(tool)["function"]["parameters"]
+    assert actual["properties"] == expected["properties"]
+    assert actual["required"] == expected["required"]
+    # LangChain's tool schema may omit additionalProperties; strict Pydantic
+    # validation still forbids extra arguments in the middleware.
     assert PRODUCT_SEARCH_RULES in llm.chat.await_args_list[0].args[0][0]["content"]
     assert PRODUCT_SEARCH_RULES in SYSTEM_PROMPT
-    result = await ToolExecutor(registry).execute("search_products", arguments)
+    result = await catalog_tool(catalog, "search_products", arguments)
     assert result["ok"] is True
     assert [p.id for p in response.products] == [products["medium-pink"].id]
     assert result["data"]["products"] == json.loads(llm.chat.await_args_list[1].args[0][1]["content"])["products"]
@@ -177,7 +186,7 @@ async def test_agent_and_rag_share_schema_filters_and_retriever(shirts, monkeypa
 async def test_agent_search_without_price_is_valid(shirts, monkeypatch):
     catalog, products = shirts
     monkeypatch.setattr(settings, "PRODUCT_RAG_USE_RERANKER", False)
-    result = await ToolExecutor(build_catalog_registry(catalog)).execute("search_products", {
+    result = await catalog_tool(catalog, "search_products", {
         "query": "T-shirt", "attributes": {"Size": "M", "Color": "Pink"},
     })
     assert result["ok"] is True
@@ -226,7 +235,7 @@ async def test_agent_and_rag_can_request_ten_products(db_session, monkeypatch, u
     llm = AsyncMock()
     llm.chat.side_effect = [json.dumps(arguments), "Here are ten shirts."]
     response = await ProductRAGService(catalog, llm=llm).chat("Show ten shirts")
-    result = await ToolExecutor(build_catalog_registry(catalog)).execute("search_products", arguments)
+    result = await catalog_tool(catalog, "search_products", arguments)
     assert result["ok"] is True
     assert len(response.products) == len(result["data"]["products"]) == 10
     assert response.search_parameters.limit == 10

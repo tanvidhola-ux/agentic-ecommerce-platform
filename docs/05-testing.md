@@ -132,7 +132,7 @@ Do not share real tokens or private data from logs.
 
 ## What to learn next
 
-We have a backend, Advanced RAG workflow and a simple read-only agent. Run real-model evaluations, including unsupported questions, compare retrieval strategies and tune thresholds using labels. Next we will add authenticated order tools, long-term memory, confirmation before purchases and richer tracing. LangGraph, MCP and multi-agent designs come later.
+The agent now uses LangChain create_agent, native tools and LangGraph persistent approval for cart and order actions. Run real-model evaluations and compare retrieval strategies on the same labeled data. MCP and multi-agent designs remain future work.
 
 Production work also includes real provider integrations, durable events, safer concurrency and deployment security. Do not call the current prototype production-ready.
 
@@ -202,7 +202,7 @@ python -m pytest tests/test_conversation_memory.py -q
 
 These tests cover follow-up context, fresh conversations, the sliding window,
 stored history, pagination, invalid IDs, ownership, deletion, a failed
-model call, citation-blocked replies and stale conversation updates.
+model call, citation-blocked replies, overlapping conversation claims, legacy history migration and checkpoint persistence after reopening.
 The LLM responses are simulated. To check actual model understanding, send a
 product request followed by a question using "it" and the same conversation ID
 in Swagger; inspect the answer and tool calls.
@@ -215,10 +215,20 @@ python -m pytest tests/test_semantic_memory.py -q
 ```
 
 These tests check save, update, semantic search, deletion, user isolation and
-argument validation using in-memory Qdrant, fake embeddings and fake LLM
-responses. They also simulate recalling a preference in a new conversation.
+argument validation using real SQLite Store tables, fake embeddings and fake LLM
+responses. They also test reopening the AI database, deleting vectors, and importing legacy Qdrant preferences without restoring forgotten entries.
 They do not measure the actual model's tool selection accuracy.
 
 Use the examples in [Agent](06-agent.md#long-term-semantic-memory) to test
 the real model. Inspect the tool trace and the stored memory using
 GET /api/v1/ai/memories rather than relying on the final answer alone.
+
+
+## Approval tests
+
+Run `python -m pytest tests/test_graph_approval.py -q`. Tests use a scripted
+LLM but real graph execution, order services and a test database. They cover
+rejection, wrong owner, reused approval, changed cart, two sequential approvals in one turn, real checkout and
+cancellation in the simulated store, and reopening a SQLite checkpoint file.
+The benchmark never approves a cart or order mutation. Its approval_proposed metric checks the requested action and arguments separately from executed-tool success; a pending action is not a successful write. Use a disposable dev
+account because automatic memory tools may still save preferences.

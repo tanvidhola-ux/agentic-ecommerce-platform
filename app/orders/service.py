@@ -80,7 +80,10 @@ class OrderService:
         payment_method: str,
         idempotency_key: str,
         coupon_code: Optional[str] = None,
+        expected_preview: dict | None = None,
     ) -> OrderEntity:
+        if expected_preview is not None and payment_method.strip().lower() != "cod":
+            raise HTTPException(400, "Approved agent checkout supports cash on delivery only.")
         fingerprint_payload = json.dumps(
             {
                 "address_id": address_id,
@@ -140,6 +143,8 @@ class OrderService:
             quote = await self._calculate_checkout(
                 user_id, address_id, payment_method, coupon_code
             )
+            if expected_preview is not None and self._preview_data(quote, payment_method, address_id) != expected_preview:
+                raise HTTPException(409, "Checkout details changed; request a new approval.")
             gateway = PaymentGatewayFactory.get_gateway(payment_method)
         except ValueError as error:
             await self.repo.fail_checkout_claim(user_id, idempotency_key, 400, str(error))
@@ -162,15 +167,21 @@ class OrderService:
 
         # 6. Create Order, decrement stock, clear cart
         tracking_id = f"ORD-2026-{str(uuid.uuid4())[:8].upper()}"
-        order = await self.repo.create_order_from_cart(
-            user_id=user_id,
-            order_tracking_id=tracking_id,
-            shipping_address=quote["shipping_address"],
-            payment_method=payment_method,
-            payment_status=payment_result.status,
-            total_price=quote["final_total"],
-            idempotency_key=idempotency_key,
-        )
+        try:
+            order = await self.repo.create_order_from_cart(
+                user_id=user_id,
+                order_tracking_id=tracking_id,
+                shipping_address=quote["shipping_address"],
+                payment_method=payment_method,
+                payment_status=payment_result.status,
+                total_price=quote["final_total"],
+                idempotency_key=idempotency_key,
+                **({"expected_items": expected_preview["items"]} if expected_preview else {}),
+            )
+        except HTTPException as exc:
+            if expected_preview is not None:
+                await self.repo.fail_checkout_claim(user_id, idempotency_key, exc.status_code, str(exc.detail))
+            raise
         await self.repo.complete_checkout_claim(user_id, idempotency_key, order.id)
         if quote["applied_discount"]:
             await self.discount_service.repo.increment_usage(quote["applied_discount"].id)
@@ -290,6 +301,11 @@ class OrderService:
             Decimal("0.00"), quantize_money(cart.grand_total - discount_amt)
         )
         return {
+            "items": sorted([
+                {"product_id": i.product_id, "name": i.product_name,
+                 "quantity": i.quantity, "unit_price": str(quantize_money(i.product_price))}
+                for i in cart.items
+            ], key=lambda i: i["product_id"]),
             "subtotal": cart.grand_total,
             "discount_code": applied.code if applied else None,
             "discount_amount": discount_amt,
@@ -299,3 +315,16 @@ class OrderService:
             "applied_discount": applied,
         }
 
+
+    @staticmethod
+    def _preview_data(quote, payment_method, address_id):
+        return {
+            "items": quote["items"], "subtotal": str(quote["subtotal"]),
+            "discount_code": quote["discount_code"], "discount_amount": str(quote["discount_amount"]),
+            "final_total": str(quote["final_total"]), "address_id": address_id,
+            "shipping_address": quote["shipping_address"], "payment_method": payment_method,
+        }
+
+    async def checkout_preview(self, user_id, address_id, payment_method="cod", coupon_code=None):
+        quote = await self._calculate_checkout(user_id, address_id, payment_method, coupon_code)
+        return self._preview_data(quote, payment_method, address_id)

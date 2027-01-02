@@ -43,6 +43,7 @@ async def test_followup_passes_history_and_rechecks_live_stock(user_client, db_s
         {"role": "user", "content": "How many units of it are in stock?"},
     ]
     assert "Recheck live product" in messages[0]["content"]
+    assert await db_session.scalar(select(func.count(ConversationMessage.id))) == 0
     stored = (await user_client.get(f"/api/v1/ai/conversations/{cid}/messages")).json()
     assert [(m["role"], m["content"]) for m in stored] == [
         ("user", "Find an HP laptop"),
@@ -145,7 +146,7 @@ async def test_missing_conversation_and_spoofed_user_id(user_client, monkeypatch
 @pytest.mark.asyncio
 async def test_failed_new_request_creates_no_conversation(user_client, db_session, monkeypatch):
     class FailingLLM:
-        async def chat_with_tools(self, messages, tools):
+        async def invoke(self, messages, *, tools=None, schema=None):
             raise httpx.ReadTimeout("offline")
 
     monkeypatch.setattr(agent_module, "OllamaClient", FailingLLM)
@@ -169,11 +170,142 @@ async def test_blocked_draft_is_not_saved(user_client, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stale_turn_count_cannot_append(db_session):
+async def test_thread_claim_prevents_overlapping_requests(db_session):
     repository = ConversationRepository(db_session)
     conversation = await repository.create(1)
-    # Two executions both loaded the initial version; the second is stale.
-    stale = Conversation(id=conversation.id, user_id=1, turn_count=0)
-    assert await repository.append_turn(conversation, "Q1", "A1")
-    assert not await repository.append_turn(stale, "Q2", "A2")
-    assert len(await repository.recent_messages(conversation.id, 10)) == 2
+    cid = conversation.id
+    assert await repository.claim_run(conversation, "first")
+    assert not await repository.claim_run(conversation, "second")
+    assert await repository.release_run(cid, "first", completed=True)
+    await db_session.commit()
+    conversation = await repository.get_owned(1, cid)
+    assert await repository.claim_run(conversation, "second")
+    assert not await repository.release_run(cid, "first")
+
+
+@pytest.mark.asyncio
+async def test_legacy_messages_are_migrated_and_new_turns_not_duplicated(user_client, db_session, monkeypatch):
+    repository = ConversationRepository(db_session)
+    conversation = await repository.create(1)
+    cid = conversation.id
+    db_session.add_all([
+        ConversationMessage(conversation_id=cid, role="user", content="Old question"),
+        ConversationMessage(conversation_id=cid, role="assistant", content="Old answer"),
+    ])
+    await db_session.commit()
+    llm = FakeLLM([assistant(content="New answer")])
+    monkeypatch.setattr(agent_module, "OllamaClient", lambda: llm)
+    path = f"/api/v1/ai/conversations/{cid}/messages"
+    assert len((await user_client.get(path)).json()) == 2
+    result = await user_client.post("/api/v1/ai/agent", json={"conversation_id": cid, "message": "New question"})
+    assert result.status_code == 200, result.text
+    assert [m["content"] for m in (await user_client.get(path)).json()] == [
+        "Old question", "Old answer", "New question", "New answer",
+    ]
+    assert [m["content"] for m in llm.requests[0][0][1:]] == ["Old question", "Old answer", "New question"]
+    assert await db_session.scalar(select(func.count(ConversationMessage.id))) == 2
+    from app.ai.router import get_agent_graph
+    graph = app.dependency_overrides[get_agent_graph]()
+    from app.ai.agent.service import AgentService
+    checkpoint = await graph.aget_state(AgentService.config(cid))
+    assert len(checkpoint.values["history"]) == 4
+    assert checkpoint.values["messages"] == []
+
+
+@pytest.mark.asyncio
+async def test_failed_followup_has_no_visible_draft_and_can_retry(user_client, monkeypatch):
+    llm = FakeLLM([assistant(content="First answer")])
+    monkeypatch.setattr(agent_module, "OllamaClient", lambda: llm)
+    first = await user_client.post("/api/v1/ai/agent", json={"message": "First question"})
+    cid = first.json()["conversation_id"]
+
+    class FailingLLM:
+        async def invoke(self, messages, *, tools=None, schema=None):
+            raise httpx.ReadTimeout("offline")
+
+    monkeypatch.setattr(agent_module, "OllamaClient", FailingLLM)
+    second = await user_client.post("/api/v1/ai/agent", json={"conversation_id": cid, "message": "Failed question"})
+    assert second.status_code == 503
+    path = f"/api/v1/ai/conversations/{cid}/messages"
+    assert [m["content"] for m in (await user_client.get(path)).json()] == ["First question", "First answer"]
+    llm = FakeLLM([assistant(content="Retry answer")])
+    monkeypatch.setattr(agent_module, "OllamaClient", lambda: llm)
+    third = await user_client.post("/api/v1/ai/agent", json={"conversation_id": cid, "message": "Retry question"})
+    assert third.status_code == 200, third.text
+    assert [m["content"] for m in (await user_client.get(path)).json()] == [
+        "First question", "First answer", "Retry question", "Retry answer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_history_survives_restart_and_can_be_deleted(user_client, monkeypatch, tmp_path, memory_store):
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from app.ai.agent.graph import build_agent_graph
+    from app.ai.router import get_agent_graph
+    from app.ai.agent.service import AgentService
+    path = str(tmp_path / "checkpoint.sqlite")
+    llm = FakeLLM([assistant(content="First answer"), assistant(content="Second answer")])
+    monkeypatch.setattr(agent_module, "OllamaClient", lambda: llm)
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = build_agent_graph(saver, store=memory_store)
+        app.dependency_overrides[get_agent_graph] = lambda: graph
+        first = await user_client.post("/api/v1/ai/agent", json={"message": "First question"})
+        assert first.status_code == 200, first.text
+        cid = first.json()["conversation_id"]
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        graph = build_agent_graph(saver, store=memory_store)
+        app.dependency_overrides[get_agent_graph] = lambda: graph
+        second = await user_client.post("/api/v1/ai/agent", json={"conversation_id": cid, "message": "Second question"})
+        assert second.status_code == 200, second.text
+        assert [m["content"] for m in llm.requests[1][0][1:]] == ["First question", "First answer", "Second question"]
+        assert len((await graph.aget_state(AgentService.config(cid))).values["history"]) == 4
+        assert (await user_client.delete(f"/api/v1/ai/conversations/{cid}")).status_code == 204
+        assert not (await graph.aget_state(AgentService.config(cid))).values
+
+
+@pytest.mark.asyncio
+async def test_completed_legacy_graph_checkpoint_is_compatible(tmp_path):
+    """The old graph stored history in the same channel and thread ID."""
+    from typing import TypedDict
+    from langgraph.graph import StateGraph, START, END, MessagesState
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from app.ai.agent.context import AgentContext
+    from app.ai.agent.graph import build_agent_graph
+    from app.ai.agent.service import AgentService
+    from tests.test_agent import FakeChatModel
+
+    class OldState(MessagesState):
+        history: list[dict]
+        question: str
+        iterations: int
+        answer: str
+        outcome: str
+        tool_calls: list[dict]
+        approval: dict | None
+
+    def finish(state):
+        return {"history": [
+            {"id": 1, "role": "user", "content": "Old question", "created_at": "2026-12-31T12:00:00+00:00"},
+            {"id": 2, "role": "assistant", "content": "Old answer", "created_at": "2026-12-31T12:00:00+00:00"},
+        ]}
+
+    path = str(tmp_path / "old.sqlite")
+    config = AgentService.config("existing-conversation")
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        builder = StateGraph(OldState)
+        builder.add_node("finish", finish)
+        builder.add_edge(START, "finish")
+        builder.add_edge("finish", END)
+        legacy = builder.compile(checkpointer=saver)
+        await legacy.ainvoke({"messages": [], "history": [], "question": "Old question",
+                              "iterations": 1, "answer": "Old answer", "outcome": "answered",
+                              "tool_calls": [], "approval": None}, config)
+    async with AsyncSqliteSaver.from_conn_string(path) as saver:
+        llm = FakeLLM([assistant(content="New answer")])
+        graph = build_agent_graph(saver, model=FakeChatModel(delegate=llm))
+        agent = AgentService(AgentContext(user_id=1), graph=graph)
+        old = (await graph.aget_state(config)).values["history"]
+        await agent.chat("New question", history=[{"role": m["role"], "content": m["content"]} for m in old],
+                         thread_id="existing-conversation", transcript=old)
+        current = (await graph.aget_state(config)).values["history"]
+        assert [m["content"] for m in current] == ["Old question", "Old answer", "New question", "New answer"]

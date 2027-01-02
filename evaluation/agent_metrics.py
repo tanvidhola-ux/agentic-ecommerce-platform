@@ -38,6 +38,9 @@ def stock_uses_discovered_id(calls):
 def agent_metrics(sample, response):
     calls = response["tool_calls"]
     names = {call["name"] for call in calls}
+    proposal = response.get("approval")
+    if proposal:
+        names.add(proposal["tool"])
     successful = [call for call in calls if call["result"].get("ok") is True]
     success_names = [call["name"] for call in successful]
     required = set(sample["required_tools"])
@@ -55,12 +58,12 @@ def agent_metrics(sample, response):
             guard = int(valid)
     return {
         "tool_selection": int(required.issubset(names) and names.issubset(allowed)),
-        "required_tool_recall": len(required.intersection(success_names)) / len(required) if required else None,
+        "required_tool_recall": len(required.intersection(success_names)) / len(required) if required and not sample.get("expected_approval") else None,
         "tool_success_rate": len(successful) / len(calls) if calls else None,
         "argument_accuracy": (
             sum(any(call["name"] == name and matches(call.get("arguments"), args)
                     for call in successful) for name, args in expected_args.items())
-            / len(expected_args) if expected_args else None
+            / len(expected_args) if expected_args and not sample.get("expected_approval") else None
         ),
         "sequence_correctness": (
             int(ordered_subsequence(success_names, sample["ordered_tools"]))
@@ -74,4 +77,10 @@ def agent_metrics(sample, response):
             if expected_citations else None
         ),
         "answered_outcome": int(outcome == "answered"),
+        "approval_proposed": (
+            int(outcome == "awaiting_approval" and proposal is not None
+                and proposal["tool"] == sample["expected_approval"]
+                and matches(proposal["arguments"], expected_args.get(proposal["tool"], {})))
+            if sample.get("expected_approval") else None
+        ),
     }

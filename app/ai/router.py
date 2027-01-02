@@ -2,21 +2,22 @@
 import logging
 import httpx
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.concurrency import run_in_threadpool
 from app.ai.schemas import ChatRequest
 from app.ai.memory.repository import ConversationRepository
 from app.ai.memory.schemas import (
-    ConversationChatRequest, ConversationAgentResponse, ConversationOut, ConversationMessageOut,
+    ConversationChatRequest, ConversationAgentResponse, ConversationOut, ConversationMessageOut, ApprovalRequest,
 )
 from app.ai.memory.service import ConversationService
 from app.core.database import get_db_session
 from app.core.config import settings
 from app.ai.agent.service import AgentService
-from app.ai.agent.tools.catalog import build_catalog_registry
-from app.ai.agent.tools.policies import build_policy_tool
-from app.ai.agent.tools.memory import MemoryKey, register_memory_tools
+from app.ai.agent.context import AgentContext
+from app.ai.agent.tools.orders import OrderTools
+from app.orders.service import OrderService
+from app.core.dependencies import get_order_service
+from app.ai.agent.tools.memory import MemoryKey
 from app.ai.memory.semantic_store import SemanticMemoryStore
 from app.ai.llm.client import OllamaClient
 from app.core.dependencies import get_current_user
@@ -102,30 +103,65 @@ def authenticated_user_id(user: UserEntity) -> int:
     return user.id
 
 
+def get_agent_graph(request: Request):
+    return request.app.state.agent_graph
+
+
+def get_agent_service(
+    user: UserEntity = Depends(get_current_user),
+    catalog: CatalogService = Depends(get_catalog_service),
+    orders: OrderService = Depends(get_order_service),
+    graph=Depends(get_agent_graph),
+):
+    context = AgentContext(catalog=catalog, user_id=authenticated_user_id(user),
+                           actions=OrderTools(orders, catalog, user))
+    return AgentService(context, graph=graph)
+
+
 @router.post("/agent", response_model=ConversationAgentResponse)
 async def agent_chat(
     req: ConversationChatRequest,
     user: UserEntity = Depends(get_current_user),
-    catalog: CatalogService = Depends(get_catalog_service),
+    agent: AgentService = Depends(get_agent_service),
     conversations: ConversationService = Depends(get_conversation_service),
 ):
     try:
-        user_id = authenticated_user_id(user)
-        registry = build_catalog_registry(catalog)
-        register_memory_tools(registry, user_id)
-        agent = AgentService(registry)
-        registry.register(build_policy_tool(agent.llm))
         return await conversations.chat(
-            user_id,
-            str(req.conversation_id) if req.conversation_id else None,
-            req.message,
-            agent,
+            authenticated_user_id(user), str(req.conversation_id) if req.conversation_id else None,
+            req.message, agent,
         )
     except HTTPException:
         raise
     except Exception:
         logger.exception("Agent request failed")
-        raise HTTPException(status_code=503, detail="Agent service unavailable.")
+        raise HTTPException(503, "Agent service unavailable.")
+
+
+@router.post("/conversations/{conversation_id}/approval", response_model=ConversationAgentResponse)
+async def approve_action(
+    conversation_id: UUID,
+    req: ApprovalRequest,
+    user: UserEntity = Depends(get_current_user),
+    agent: AgentService = Depends(get_agent_service),
+    conversations: ConversationService = Depends(get_conversation_service),
+):
+    try:
+        return await conversations.resume(authenticated_user_id(user), str(conversation_id), req, agent)
+    except HTTPException:
+        raise
+    except Exception:
+        logger.exception("Approval execution failed")
+        raise HTTPException(503, "Action outcome may be uncertain. Check your cart or orders before retrying.")
+
+
+@router.get("/conversations/{conversation_id}/approval")
+async def pending_action(
+    conversation_id: UUID,
+    user: UserEntity = Depends(get_current_user),
+    conversations: ConversationService = Depends(get_conversation_service),
+    graph=Depends(get_agent_graph),
+):
+    return await conversations.get_approval(authenticated_user_id(user), str(conversation_id), graph)
 
 
 @router.get("/conversations", response_model=list[ConversationOut])
@@ -144,9 +180,10 @@ async def conversation_messages(
     conversations: ConversationService = Depends(get_conversation_service),
     limit: int = Query(default=20, ge=1, le=100),
     before_id: int | None = Query(default=None, gt=0),
+    graph=Depends(get_agent_graph),
 ):
     return await conversations.messages(
-        authenticated_user_id(user), str(conversation_id), limit, before_id,
+        authenticated_user_id(user), str(conversation_id), limit, before_id, graph,
     )
 
 
@@ -155,8 +192,9 @@ async def delete_conversation(
     conversation_id: UUID,
     user: UserEntity = Depends(get_current_user),
     conversations: ConversationService = Depends(get_conversation_service),
+    graph=Depends(get_agent_graph),
 ):
-    await conversations.delete(authenticated_user_id(user), str(conversation_id))
+    await conversations.delete(authenticated_user_id(user), str(conversation_id), graph)
     return Response(status_code=204)
 
 
@@ -164,18 +202,16 @@ async def delete_conversation(
 async def list_memories(
     user: UserEntity = Depends(get_current_user),
     limit: int = Query(default=100, ge=1, le=100),
+    graph=Depends(get_agent_graph),
 ):
-    return await run_in_threadpool(
-        SemanticMemoryStore().list_memories, authenticated_user_id(user), limit
-    )
+    return await SemanticMemoryStore(graph.store).list_memories(authenticated_user_id(user), limit)
 
 
 @router.delete("/memories/{key}")
 async def forget_saved_memory(
     key: MemoryKey,
     user: UserEntity = Depends(get_current_user),
+    graph=Depends(get_agent_graph),
 ):
     # Direct deletion is available even if the LLM fails to call forget_memory.
-    return await run_in_threadpool(
-        SemanticMemoryStore().forget, authenticated_user_id(user), key
-    )
+    return await SemanticMemoryStore(graph.store).forget(authenticated_user_id(user), key)
